@@ -45,3 +45,27 @@ select q3c_join(276.02111089691249, -46.584458573904108, 278.4014844202834, -47.
 select q3c_join(10, 20, 10, 20, 1e-9) as tiny;
 -- cones and ellipses below ~1e-4 deg used to miss points near their edge, or include outside points as fully covered
 select sum((q3c_radial_query(ra, dec, ra0, dec0, r) != (q3c_dist(ra, dec, ra0, dec0) < r))::int) as cone_mismatch, sum((q3c_ellipse_query(ra, dec, ra0, dec0, r, 0.5, pa) != q3c_in_ellipse(ra, dec, ra0, dec0, r, 0.5, pa))::int) as ellipse_mismatch from (select ra0, dec0, r, pa, ra0 + f * r * sin(radians(t)) / cos(radians(dec0)) as ra, dec0 + f * r * cos(radians(t)) as dec from (select (i * 137.508) % 360 as ra0, degrees(asin((i * 0.618034) % 2 - 1)) as dec0, 10 ^ (-5 - i % 3) as r, (i * 77.7) % 180 as pa, 0.8 + 0.4 * ((i * 0.7548777) % 1) as f, (i * 222.49) % 360 as t from generate_series(1, 3000) as i) as x) as y;
+-- Subpixel cones must find their centre and points just across a cube edge.
+select bool_and(q3c_join(ra0, dec0, ra, dec, r)) as joined,
+       bool_and(q3c_radial_query(ra, dec, ra0, dec0, r)) as queried
+from (values (90, 0, 90, 0, 1e-16),
+             (0, 45, 0, 45, 1e-16),
+             (44.99999999999999, 0, 45.00000000000001, 0, 2e-14)) as t(ra0, dec0, ra, dec, r);
+-- Thin ellipses, including eccentricities that round to one, must agree with the exact predicate.
+select bool_and(q3c_ellipse_join(ra0, dec0, ra, dec, r, ratio, pa) = q3c_in_ellipse(ra, dec, ra0, dec0, r, ratio, pa)) as joined,
+       bool_and(q3c_ellipse_query(ra, dec, ra0, dec0, r, ratio, pa) = q3c_in_ellipse(ra, dec, ra0, dec0, r, ratio, pa)) as queried
+from (values (90, -45, 90, -45, 1e-8, 1e-8, 0),
+             (63, 2, 63, 2, 0.5, 1e-9, 180),
+             (63, 2, 63, 2.1, 0.5, 1e-8, 180),
+             (63, 2, 63.1, 2, 0.5, 1e-8, 180),
+             (10, 0, 10, 0, 1, 'NaN'::float8, 0),
+             (10, 0, 10, 0, 1, 0.5, 'NaN'::float8)) as t(ra0, dec0, ra, dec, r, ratio, pa);
+
+-- Existing expression indexes store these pixel IDs (one interior point per face).
+select bool_and(q3c_ang2ipix(ra::float8, dec::float8) = ipix) as same_pixels
+from (values (-25.75,  67.50,  244326859057059225),
+             ( 13.25, -17.50, 1600968406226030421),
+             ( 86.75,  32.50, 3131176974828382616),
+             (166.50, -22.25, 3695363486926641513),
+             (266.25,  19.75, 5322080616450692755),
+             (312.50, -71.25, 6430990158141670679)) as t(ra, dec, ipix);

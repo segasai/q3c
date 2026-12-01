@@ -173,3 +173,18 @@
              0 |                0
 (1 row)
 
+ joined | queried 
+--------+---------
+ t      | t
+(1 row)
+
+ joined | queried 
+--------+---------
+ t      | t
+(1 row)
+
+ same_pixels 
+-------------
+ t
+(1 row)
+

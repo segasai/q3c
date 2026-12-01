@@ -22,6 +22,7 @@
 
 #include "common.h"
 #include "my_bits.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +35,10 @@ static char __q3c_version[] = Q3C_VERSION;
  * integer coordinates of the finest cells and (ix, iy) those of the cells of
  * a coarser level n0.
  */
+
+/* Allow for roundoff between the Cartesian conic projection and the angular
+ * projection used by the pixel index. X and Y on a face have magnitude <= 1. */
+#define Q3C_FACE_ROUNDOFF (16 * DBL_EPSILON)
 
 /* Second order curve axx dx^2 + ayy dy^2 + axy dx dy + ax dx + ay dy + a = 0,
  * negative inside the region, in the face coordinates relative to the
@@ -198,15 +203,19 @@ char q3c_get_region_facenum(q3c_region region, void *data)
     }
 }
 
-/* radius (semi-major axis for ellipses) of a CIRCLE/ELLIPSE region, 0 for polygons */
+/* Search radius (semi-major axis for ellipses), negative for an empty region and 0 for polygons. */
 static q3c_coord_t q3c_region_rad(q3c_region region, void *region_data)
 {
     switch (region)
     {
     case Q3C_CIRCLE:
         return ((q3c_circle_region *)region_data)->rad;
-    case Q3C_ELLIPSE:
-        return ((q3c_ellipse_region *)region_data)->rad;
+    case Q3C_ELLIPSE: {
+        const q3c_ellipse_region *r = region_data;
+        /* q3c_in_ellipse uses a strict inequality. Once e rounds to 1 even
+         * the centre fails it. Non-finite ellipse parameters also match nothing. */
+        return r->e * r->e < 1 && isfinite(r->PA) ? r->rad : -1;
+    }
     default:
         return 0;
     }
@@ -852,11 +861,11 @@ static void q3c_ellipse_face(char face_num, q3c_coord_t ra0, q3c_coord_t dec0, q
 #define A(i, j) (k * k * (e2 * m[i] * m[j] + n[i] * n[j]) - e2 * s * s * c[i] * c[j])
 #define S(i, j) (m[i] * m[j] + e2 * n[i] * n[j])
     P = k * k * c[0] * c[0] - s * s * S(0, 0); /* -B00 */
-    /* (B01^2 - B00 B11) / s^2 and (B02^2 - B00 B22) / s^2 */
-    Dx = k * k * (c[0] * c[0] * S(1, 1) + c[1] * c[1] * S(0, 0) - 2 * c[0] * c[1] * S(0, 1)) -
-         s * s * (S(0, 0) * S(1, 1) - S(0, 1) * S(0, 1));
-    Dy = k * k * (c[0] * c[0] * S(2, 2) + c[2] * c[2] * S(0, 0) - 2 * c[0] * c[2] * S(0, 2)) -
-         s * s * (S(0, 0) * S(2, 2) - S(0, 2) * S(0, 2));
+    /* (B01^2 - B00 B11) / s^2 and (B02^2 - B00 B22) / s^2.
+     * Since c, m, n are orthonormal, these minors are A22 and A11.
+     * This avoids subtracting nearly equal products for thin ellipses. */
+    Dx = A(2, 2);
+    Dy = A(1, 1);
     if (!(P >= Q3C_MINDISCR) || !(Dx >= 0) || !(Dy >= 0))
     /* written this way to catch NaNs as well */
     {
@@ -871,8 +880,8 @@ static void q3c_ellipse_face(char face_num, q3c_coord_t ra0, q3c_coord_t dec0, q
      */
     cn->x0 = c[1] / c[0];
     cn->y0 = c[2] / c[0];
-    cn->axx = A(1, 1);
-    cn->ayy = A(2, 2);
+    cn->axx = Dy;
+    cn->ayy = Dx;
     cn->axy = 2 * A(1, 2);
     cn->ax = -2 * e2 * s * s * c[1] / c[0];
     cn->ay = -2 * e2 * s * s * c[2] / c[0];
@@ -936,16 +945,17 @@ static char q3c_conic_cover_check(q3c_coord_t xc_cur, q3c_coord_t yc_cur, q3c_co
                                   q3c_coord_t xmax, q3c_coord_t ymin, q3c_coord_t ymax, const q3c_conic *c)
 {
     const q3c_coord_t axx = c->axx, ayy = c->ayy, axy = c->axy, ax = c->ax, ay = c->ay, a = c->a;
+    const q3c_coord_t half_size = cur_size / 2 + Q3C_FACE_ROUNDOFF;
     q3c_coord_t xl_cur, xr_cur, yb_cur, yt_cur, xl, xr, yb, yt;
     char status = 0, inside;
 
     /* Checking the intersection of ellipse and box
      * The box parameters are set by variables xc_cur, yc_cur and cur_size
      */
-    xl_cur = xc_cur - cur_size / 2; /* left   */
-    xr_cur = xc_cur + cur_size / 2; /* right  */
-    yb_cur = yc_cur - cur_size / 2; /* bottom */
-    yt_cur = yc_cur + cur_size / 2; /* top    */
+    xl_cur = xc_cur - half_size;
+    xr_cur = xc_cur + half_size;
+    yb_cur = yc_cur - half_size;
+    yt_cur = yc_cur + half_size;
     /* the same relative to the region centre, where the curve is defined */
     xl = xl_cur - c->x0;
     xr = xr_cur - c->x0;
@@ -1213,7 +1223,7 @@ static int q3c_output_stack(struct q3c_prm *hprm, struct q3c_square *out_stack, 
 /* Compute the bounding box (xmin, xmax, ymin, ymax) of the region on face
  * face_num and what the cover checks need on that face: the conic c for
  * circles/ellipses (*full_flag is set when the curve on the face is not an
- * ellipse, then the box is [-1,1]x[-1,1] and the whole face is taken) or the
+ * ellipse, then the box extends beyond the face and the whole face is taken) or the
  * polygon projected on the face (q3c_get_nearby() is never called for those).
  * Returns 1 when the polygon is too large to be projected on the face.
  */
@@ -1225,12 +1235,12 @@ static char q3c_face_setup(char face_num, q3c_region region, void *region_data, 
     case Q3C_CIRCLE: {
         const q3c_circle_region *r = region_data;
         q3c_circle_face(face_num, r->ra, r->dec, r->rad, xmin, xmax, ymin, ymax, c, full_flag);
-        return 0;
+        break;
     }
     case Q3C_ELLIPSE: {
         const q3c_ellipse_region *r = region_data;
         q3c_ellipse_face(face_num, r->ra, r->dec, r->rad, r->e, r->PA, xmin, xmax, ymin, ymax, c, full_flag);
-        return 0;
+        break;
     }
     default: {
         char large_flag = 0;
@@ -1244,6 +1254,12 @@ static char q3c_face_setup(char face_num, q3c_region region, void *region_data, 
         return 0;
     }
     }
+    /* Include roundoff before choosing neighbouring faces and initial cells. */
+    *xmin -= Q3C_FACE_ROUNDOFF;
+    *xmax += Q3C_FACE_ROUNDOFF;
+    *ymin -= Q3C_FACE_ROUNDOFF;
+    *ymax += Q3C_FACE_ROUNDOFF;
+    return 0;
 }
 
 /* Quadtree decomposition of the region into fully and partially covered ipix
