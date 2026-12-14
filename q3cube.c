@@ -809,8 +809,12 @@ char q3c_too_big_check(q3c_region region, void *region_data)
     return q3c_region_rad(region, region_data) > Q3C_MAXRAD;
 }
 
-/* Components t = (v.n_f, v.u_f, v.w_f) of the vector v in the frame of face
- * face_num (COORDINATES.md section 2), a signed permutation of v
+/* Express the Cartesian vector v = (x, y, z) in the coordinate frame of
+ * cube face face_num. t[0] is the component along the outward face normal.
+ * t[1] and t[2] are the components along increasing face X and Y, respectively.
+ * Each face axis is one of the Cartesian axes with a sign. For example,
+ * face 2 has axes (+y, -x, +z), so t = (y, -x, z). See COORDINATES.md section 2.
+ * For a ray that hits this face, X = t[1]/t[0] and Y = t[2]/t[0].
  */
 static void q3c_to_face_frame(char face_num, const q3c_coord_t v[3], q3c_coord_t t[3])
 {
