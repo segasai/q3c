@@ -1342,6 +1342,15 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, void 
 
         /* the squares of level n0 are about the size of the region */
         n0 = q3c_box_level(nside, xmin, xmax, ymin, ymax);
+        /* Rounding in the level or cell index calculation can make the box
+         * span three columns or rows. q3c_setup_square_stack() uses only the
+         * endpoint indices, so coarsen the grid to avoid skipping the middle.
+         */
+        while (q3c_cell_index(xmax, n0) - q3c_cell_index(xmin, n0) > 1 ||
+               q3c_cell_index(ymax, n0) - q3c_cell_index(ymin, n0) > 1)
+        {
+            n0 /= 2;
+        }
         work_nstack = q3c_setup_square_stack(work_stack, xmin, ymin, xmax, ymax, n0);
         out_nstack = 0;
         res_depth = q3c_res_depth(nside, n0, max_depth);
