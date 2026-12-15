@@ -123,11 +123,12 @@ The functions installed by Q3C are:
   The ellipse is specified by semi-major axis, axis ratio and positional angle.
   This function should be used when the index on q3c_ang2ipix(ra,dec) is created.
 
-- q3c_poly_query(ra, dec, poly) -- returns true if ra, dec is within the 
-  spherical polygon specified as an array of right ascensions and declinations
-  Alternatively poly can be an PostgreSQL polygon type. This function
-  uses the index for faster queries, assuming the index on q3c_ang2ipix(ra,dec)
-  was created.
+- q3c_poly_query(ra, dec, poly) -- returns true if the point lies inside
+  the spherical polygon. Supply alternating right ascensions and declinations
+  in an array, or use a PostgreSQL `polygon`. Edges follow the shorter great
+  circle arcs. All vertices must lie in a single open hemisphere. The
+  interior is the region enclosed within that hemisphere, regardless of
+  vertex order. This function can use an index on q3c_ang2ipix(ra,dec).
 
 - q3c_ipix2ang(ipix) -- returns a two-element array of (ra,dec) corresponding to a given ipix.
 
@@ -319,7 +320,7 @@ my_db# WITH x AS MATERIALIZED (
 ```
 ## Limitations 
 
-- Querying of very large polygons occupying area with the diameter > 25 degrees or so is not supported
+- Polygons must lie within an open hemisphere
 - Polygons with more than 100 vertices are not supported
 
 ## Performance issues/Slow queries

@@ -154,7 +154,7 @@ correction (unlike the COBE quad-cube); the pixel grid is uniform in X, Y.
     v = (n_f + X u_f + Y w_f) / sqrt(1 + X² + Y²)
 
 **Face coordinates in the code.** All the code (`q3c_ang2ipix_xy` output,
-`q3c_project_poly`, `q3c_xy2facenum`, the query boxes and conics) uses X, Y
+`q3c_poly_to_faces`, `q3c_xy2facenum`, the query boxes and conics) uses X, Y
 in [-1, 1]; the face is the square [-1, 1]². The forward and inverse maps above
 are `q3c_ang2XY` and `q3c_XY2ang`.
 
@@ -250,9 +250,19 @@ Each of these has its own equatorial / face 0 / face 5 branches:
 
 * `q3cube.c`: `q3c_select_face` (used by `q3c_ang2XY` and `q3c_get_facenum`),
   `q3c_ang2XY` and `q3c_XY2ang`.
-* `q3c_poly.c`: `q3c_project_poly`.
 
-Circles, ellipses and polygons share `q3c_xy2facenum` for finding neighbouring
+Polygons must fit in an open hemisphere. To test this, `in_hemisphere`
+looks for a direction h with h·v > 0 for every vertex v. On each cube
+face these constraints are half-planes that clip the square of possible
+directions. A small margin excludes antipodal pairs.
+
+`q3c_poly_to_faces` clips the polygon to the four planes bounding each
+face pyramid, |t₁| ≤ t₀ and |t₂| ≤ t₀ in the face frame. Interpolating
+along each chord gives the same rays as the shorter great circle arc.
+Only the surviving vertices are projected. The index search and the
+point-in-polygon test use the same pieces.
+
+Circles and ellipses use `q3c_xy2facenum` for finding neighbouring
 faces. Each probe from `q3c_multi_face_check` has exactly one of |X|, |Y| greater
 than 1. Its sign and axis select the neighbour directly from the edges in
 section 2. This avoids rounding a probe back onto the edge when converting

@@ -233,16 +233,31 @@ struct q3c_square
         sq->n0 = n;                                                                                                    \
     } while (0);
 
+/* polygon on a cube face */
 typedef struct
 {
     int n;
-    q3c_coord_t *ra;  /* array of RAs of vertices */
-    q3c_coord_t *dec; /* array of DECs of vertices */
-    q3c_coord_t *x;   /* array of X coords on the cube face of vertices */
-    q3c_coord_t *y;   /* array of Y coords on the cube face of vertices */
-    q3c_coord_t *ax;  /* array of x projections of the edge between vertices */
-    q3c_coord_t *ay;  /* array of y projections of the edge between vertices */
+    q3c_coord_t *x;  /* array of X coords on the cube face of vertices */
+    q3c_coord_t *y;  /* array of Y coords on the cube face of vertices */
+    q3c_coord_t *ax; /* array of x projections of the edge between vertices */
+    q3c_coord_t *ay; /* array of y projections of the edge between vertices */
 } q3c_poly;
+
+/* A cut removes k vertices and adds at most 2 min(k,n-k) crossings.
+ * Four cuts therefore leave at most (3/2)^4 n vertices, even for a
+ * concave polygon whose intersection has several components. */
+#define Q3C_MAX_N_FACE_VERTEX (6 * Q3C_MAX_N_POLY_VERTEX)
+
+/* A spherical polygon clipped to each of the six cube faces (see
+ * q3c_poly_to_faces()): n[f] vertices on face f, 0 if the polygon does not
+ * cover any area of it
+ */
+typedef struct
+{
+    int n[6];
+    q3c_coord_t x[6][Q3C_MAX_N_FACE_VERTEX], y[6][Q3C_MAX_N_FACE_VERTEX], ax[6][Q3C_MAX_N_FACE_VERTEX],
+        ay[6][Q3C_MAX_N_FACE_VERTEX];
+} q3c_poly_faces;
 
 typedef struct
 {
@@ -306,13 +321,13 @@ int q3c_radial_query(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q3
 int q3c_ellipse_query(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t majax, q3c_coord_t ell,
                       q3c_coord_t PA, q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials);
 
-void q3c_init_poly(q3c_poly *qp, int n);
-
 void q3c_prepare_poly(q3c_poly *qp);
 
-void q3c_project_poly(q3c_poly *qp, char facenum, char *large_flag);
+char q3c_poly_to_faces(int n, const q3c_coord_t *ra, const q3c_coord_t *dec, q3c_poly_faces *pf);
 
-char q3c_get_facenum_poly(q3c_poly *qp);
+void q3c_face_poly(q3c_poly_faces *pf, char face_num, q3c_poly *qp);
+
+void q3c_to_face_frame(char face_num, const q3c_coord_t v[3], q3c_coord_t t[3]);
 
 int q3c_check_point_in_poly(q3c_poly *qp, q3c_coord_t x0, q3c_coord_t y0);
 
@@ -320,14 +335,12 @@ int q3c_poly_cover_check(q3c_poly *qp, q3c_coord_t xc_cur, q3c_coord_t yc_cur, q
 
 void q3c_get_minmax_poly(q3c_poly *qp, q3c_coord_t *xmin, q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax);
 
-int q3c_poly_query(struct q3c_prm *hprm, q3c_poly *qp, q3c_ipix_t *out_ipix_arr_fulls,
-                   q3c_ipix_t *out_ipix_arr_partials, char *too_large);
+int q3c_poly_query(struct q3c_prm *hprm, int n, const q3c_coord_t *ra, const q3c_coord_t *dec,
+                   q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials, char *too_large);
 
-int q3c_check_sphere_point_in_poly(struct q3c_prm *hprm, int n, q3c_coord_t in_ra[], q3c_coord_t in_dec[],
+int q3c_check_sphere_point_in_poly(struct q3c_prm *hprm, int n, const q3c_coord_t *ra, const q3c_coord_t *dec,
                                    q3c_coord_t ra0, q3c_coord_t dec0, char *too_large, int invocation,
-                                   q3c_coord_t (*)[Q3C_MAX_N_POLY_VERTEX], q3c_coord_t (*)[Q3C_MAX_N_POLY_VERTEX],
-                                   q3c_coord_t (*)[Q3C_MAX_N_POLY_VERTEX], q3c_coord_t (*)[Q3C_MAX_N_POLY_VERTEX],
-                                   char *, char *);
+                                   q3c_poly_faces *pf);
 
 char q3c_get_region_facenum(q3c_region region, void *data);
 

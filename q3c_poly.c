@@ -103,285 +103,201 @@ void q3c_get_minmax_poly(q3c_poly *qp, q3c_coord_t *xmin, q3c_coord_t *xmax, q3c
     *ymax = yma;
 }
 
-char q3c_get_facenum_poly(q3c_poly *qp)
+/* Sutherland-Hodgman clipping against normal . p >= 0. Keep vertices
+ * on the plane once, interpolating only for strict sign changes. */
+static int clip_plane(int n, const q3c_coord_t in[][3], q3c_coord_t out[][3], const q3c_coord_t normal[3])
 {
-    return q3c_get_facenum(qp->ra[0], qp->dec[0]);
+    int i, j, count = 0;
+
+    for (i = 0; i < n; i++)
+    {
+        const q3c_coord_t *a = in[i], *b = in[(i + 1) % n];
+        const q3c_coord_t da = normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2];
+        const q3c_coord_t db = normal[0] * b[0] + normal[1] * b[1] + normal[2] * b[2];
+
+        if (da >= 0)
+        {
+            for (j = 0; j < 3; j++)
+                out[count][j] = a[j];
+            count++;
+        }
+        if ((da > 0 && db < 0) || (da < 0 && db > 0))
+        {
+            for (j = 0; j < 3; j++)
+                out[count][j] = (da * b[j] - db * a[j]) / (da - db);
+            count++;
+        }
+    }
+    return count;
 }
 
-/* Gnomonic projection of the polygon vertices on face face_num, giving the
- * face coordinates X, Y (COORDINATES.md section 3). *large_flag is set
- * if a vertex is (nearly) 90 degrees or more away from the face centre.
+/* A separating direction h must satisfy h . v[i] > 0 for every vertex.
+ * Try the first vertex first. Otherwise search the six cube faces for h:
+ * on each h = (1,X,Y), so each constraint clips a convex square by a line
+ * (at most n+4 vertices). Leave a small margin to reject antipodal pairs
+ * even when their Cartesian coordinates have rounded asymmetrically. */
+static int in_hemisphere(int n, const q3c_coord_t v[][3])
+{
+    const q3c_coord_t eps = 1e-14;
+    int i, f;
+    for (i = 0; i < n; i++)
+        if (v[0][0] * v[i][0] + v[0][1] * v[i][1] + v[0][2] * v[i][2] <= eps)
+            break;
+    if (i == n)
+        return 1;
+
+    for (f = 0; f < 6; f++)
+    {
+        q3c_coord_t buf[2][2 * (Q3C_MAX_N_POLY_VERTEX + 4)][3] = {{{1, -1, -1}, {1, 1, -1}, {1, 1, 1}, {1, -1, 1}}};
+        int count = 4;
+
+        for (i = 0; i < n && count; i++)
+        {
+            q3c_coord_t normal[3];
+            q3c_to_face_frame(f, v[i], normal);
+            normal[0] -= eps;
+            count = clip_plane(count, buf[i % 2], buf[1 - i % 2], normal);
+            /* Guard the next cut even if rounding destroys convexity. */
+            if (count > Q3C_MAX_N_POLY_VERTEX + 4)
+                return 0;
+        }
+        if (count)
+            return 1;
+    }
+    return 0;
+}
+
+/* Clip the spherical polygon (n vertices ra, dec in degrees, joined by great
+ * circle arcs) to each of the six face pyramids and project the pieces onto
+ * their faces (COORDINATES.md section 3).
+ * The polygon must lie within an open hemisphere: then its inside is the side
+ * which does not contain the opposite hemisphere, and the piece on face f is
+ * the polygon clipped by the four planes |t1| <= t0, |t2| <= t0, where
+ * t = (v.n_f, v.u_f, v.w_f). The clipping is done in 3D (Sutherland-Hodgman,
+ * interpolating linearly along the chords, which project onto the great
+ * circle arcs), so it is exact and needs no projection of the vertices far
+ * from the face. The pyramids are enlarged by a relative 1e-12 so that a
+ * point on a face edge is never outside the piece of its own face because of
+ * rounding.
+ * Returns 1 if the polygon does not lie within an open hemisphere.
  */
-void q3c_project_poly(q3c_poly *qp, char face_num, char *large_flag)
+char q3c_poly_to_faces(int n, const q3c_coord_t *ra, const q3c_coord_t *dec, q3c_poly_faces *pf)
 {
-    q3c_coord_t ra1, cos_ra1, tan_dec, inv_tan_dec, X, Y;
-    q3c_coord_t *ra = qp->ra, *dec = qp->dec;
-    q3c_coord_t *x = qp->x, *y = qp->y;
-    /* face 5 is face 0 mirrored by z -> -z with X flipped */
-    const q3c_coord_t pole_sign = (face_num == 0) ? 1 : -1;
-    int i, n = qp->n;
-
-    for (i = 0; i < n; i++)
-    {
-        if ((face_num > 0) && (face_num < 5))
-        {
-            ra1 = Q3C_DEGRA * (ra[i] - 90 * (q3c_coord_t)(face_num - 1));
-            cos_ra1 = q3c_cos(ra1);
-            if (cos_ra1 < Q3C_MINDISCR)
-            {
-                *large_flag = 1;
-            }
-            x[i] = q3c_tan(ra1);
-            y[i] = q3c_tan(Q3C_DEGRA * dec[i]) / cos_ra1;
-        }
-        else
-        {
-            tan_dec = pole_sign * q3c_tan(Q3C_DEGRA * dec[i]);
-            if (tan_dec < Q3C_MINDISCR)
-            {
-                *large_flag = 1;
-            }
-            inv_tan_dec = 1 / tan_dec;
-            q3c_sincos(Q3C_DEGRA * ra[i], X, Y);
-            x[i] = X * inv_tan_dec;
-            y[i] = Y * (-pole_sign * inv_tan_dec);
-        }
-    }
-}
-
-static char q3c_poly_intersection_check(q3c_poly *qp, q3c_coord_t xl, q3c_coord_t xr, q3c_coord_t yb, q3c_coord_t yt,
-                                        q3c_coord_t cur_size)
-{
-    int i, n = qp->n;
-    q3c_coord_t *ax = qp->ax;
-    q3c_coord_t *ay = qp->ay;
-    q3c_coord_t *x = qp->x;
-    q3c_coord_t *y = qp->y;
-    q3c_coord_t txl, txr, tyb, tyt, axi, ayi, xi, yi, tmp, tmp1;
-    char ret = 0;
-    for (i = 0; i < n; i++)
-    {
-        xi = x[i];
-        yi = y[i];
-        axi = ax[i];
-        ayi = ay[i];
-        txl = xl - xi;
-        txr = xr - xi;
-        tyb = yb - yi;
-        tyt = yt - yi;
-
-        tmp = tyb / ayi;
-        tmp1 = axi * tmp - txl;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-
-        tmp = tyt / ayi;
-        tmp1 = axi * tmp - txl;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-
-        tmp = txl / axi;
-        tmp1 = ayi * tmp - tyb;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-
-        tmp = txr / axi;
-        tmp1 = ayi * tmp - tyb;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-    }
-
-    return ret;
-}
-
-/* Four corners inside => Q3C_COVER: a concave notch can cut into such a square, so fulls need the q3c_in_poly() recheck */
-int q3c_poly_cover_check(q3c_poly *qp, q3c_coord_t xc_cur, q3c_coord_t yc_cur, q3c_coord_t cur_size)
-{
-    q3c_coord_t xl_cur, xr_cur, yb_cur, yt_cur;
-    int val;
-
-    /* Checking the intersection of ellipse and box
-     * The box parameters are set by variables xc_cur, yc_cur and cur_size
-     */
-    xl_cur = xc_cur - cur_size / 2; /* left   */
-    xr_cur = xc_cur + cur_size / 2; /* right  */
-    yb_cur = yc_cur - cur_size / 2; /* bottom */
-    yt_cur = yc_cur + cur_size / 2; /* top    */
-
-    /* Undef labels -- the labels when the current computed values dont allow
-     * to make the final decision about the intersection
-     */
-
-    val = q3c_check_point_in_poly(qp, xl_cur, yb_cur);
-    if (val != Q3C_DISJUNCT)
-    {
-        goto PARTUNDEF_CHECK01;
-    }
-
-    val = q3c_check_point_in_poly(qp, xr_cur, yb_cur);
-    if (val != Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    val = q3c_check_point_in_poly(qp, xr_cur, yt_cur);
-    if (val != Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    val = q3c_check_point_in_poly(qp, xl_cur, yt_cur);
-
-    if (val != Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-    else
-    {
-        if (q3c_poly_intersection_check(qp, xl_cur, xr_cur, yb_cur, yt_cur, cur_size) ||
-            ((qp->x[0] > xl_cur) && (qp->x[0] < xr_cur) && (qp->y[0] > yb_cur) && (qp->y[0] < yt_cur)))
-        {
-            return Q3C_PARTIAL;
-        }
-        else
-        {
-            return Q3C_DISJUNCT;
-        }
-    }
-
-PARTUNDEF_CHECK01:
-    val = q3c_check_point_in_poly(qp, xr_cur, yb_cur);
-    if (val == Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    // PARTUNDEF_CHECK11:
-    val = q3c_check_point_in_poly(qp, xr_cur, yt_cur);
-    if (val == Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    // PARTUNDEF_CHECK10:
-    val = q3c_check_point_in_poly(qp, xl_cur, yt_cur);
-    if (val == Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-    else
-    {
-        return Q3C_COVER;
-    }
-}
-
-int q3c_check_sphere_point_in_poly(struct q3c_prm *hprm, int n, q3c_coord_t in_ra[], q3c_coord_t in_dec[],
-                                   q3c_coord_t ra0, q3c_coord_t dec0, char *too_large, int invocation,
-                                   q3c_coord_t (*xpj)[Q3C_MAX_N_POLY_VERTEX], q3c_coord_t (*ypj)[Q3C_MAX_N_POLY_VERTEX],
-                                   q3c_coord_t (*axpj)[Q3C_MAX_N_POLY_VERTEX],
-                                   q3c_coord_t (*aypj)[Q3C_MAX_N_POLY_VERTEX], char *faces, char *multi_flag)
-{
-    q3c_coord_t xmin, xmax, ymin, ymax;
-    q3c_ipix_t ipix;
-    q3c_coord_t points[8]; /* up to 4 (x,y) probe points from q3c_multi_face_check() */
-    char face_num, face_num0, cur_face_num, large_flag = 0;
-    q3c_coord_t x0, y0;
-
-    int face_count = -1, i;
-
+    const q3c_coord_t lim = 1 + 1e-12;
+    q3c_coord_t v[Q3C_MAX_N_POLY_VERTEX][3], buf[2][Q3C_MAX_N_FACE_VERTEX][3], sa, ca, sd, cd;
+    int i, k, f, nin;
     q3c_poly qp;
 
-    q3c_ang2ipix_xy(hprm, ra0, dec0, &cur_face_num, &ipix, &x0, &y0);
-
-    qp.ra = in_ra;
-    qp.dec = in_dec;
-    qp.n = n;
-
-    if (invocation == 0)
+    for (i = 0; i < n; i++)
     {
-        face_num = q3c_get_facenum_poly(&qp);
-        faces[0] = face_num;
-
-        qp.x = xpj[0];
-        qp.y = ypj[0];
-        qp.ax = axpj[0];
-        qp.ay = aypj[0];
-
-        q3c_project_poly(&qp, face_num, &large_flag);
-        if (large_flag)
+        q3c_sincos(ra[i] * Q3C_DEGRA, sa, ca);
+        /* Positive rescaling of each ray leaves the great-circle arcs
+         * unchanged. Near the equator use tan(dec) directly, as in
+         * q3c_ang2XY, to avoid losing a bit at the 45 degree face edge.
+         * Keep the components bounded near the poles. */
+        if (q3c_fabs(dec[i]) <= 45)
         {
-            *too_large = 1;
+            cd = 1;
+            sd = q3c_tan(dec[i] * Q3C_DEGRA);
         }
-        q3c_prepare_poly(&qp);
-
-        q3c_get_minmax_poly(&qp, &xmin, &xmax, &ymin, &ymax);
-
-        /* Now I determine whether the poly
-         * intersect other faces or not, and if yes, I setup the array "points" to the
-         * multi_face loop.
-         */
-
-        q3c_multi_face_check(&xmin, &ymin, &xmax, &ymax, points, multi_flag);
-
-        face_num0 = face_num;
-
-        for (face_count = 0; face_count <= *multi_flag; face_count++)
+        else
         {
-            /* This the beginning of the mega-loop over multiple faces */
+            q3c_sincos(dec[i] * Q3C_DEGRA, sd, cd);
+        }
+        v[i][0] = cd * ca;
+        v[i][1] = cd * sa;
+        v[i][2] = sd;
+    }
+    if (!in_hemisphere(n, v))
+        return 1;
 
-            if (face_count > 0)
-            /* This "if" works when we pass through the secondary faces */
-            {
-                face_num = q3c_xy2facenum(points[2 * face_count - 2], points[2 * face_count - 1], face_num0);
-
-                faces[face_count] = face_num;
-
-                qp.x = xpj[face_count];
-                qp.y = ypj[face_count];
-                qp.ax = axpj[face_count];
-                qp.ay = aypj[face_count];
-
-                q3c_project_poly(&qp, faces[face_count], &large_flag);
-                if (large_flag)
-                {
-                    *too_large = 1;
-                }
-
-                q3c_prepare_poly(&qp);
-            }
+    for (f = 0; f < 6; f++)
+    {
+        for (i = 0; i < n; i++)
+        {
+            q3c_to_face_frame(f, v[i], buf[0][i]);
+        }
+        /* clip by the half-spaces lim t0 + t1 >= 0, lim t0 - t1 >= 0, then the same with t2 */
+        nin = n;
+        for (k = 0; k < 4 && nin; k++)
+        {
+            q3c_coord_t normal[3] = {lim, 0, 0};
+            normal[1 + k / 2] = (k % 2) ? -1 : 1;
+            nin = clip_plane(nin, buf[k % 2], buf[1 - k % 2], normal);
+        }
+        /* fewer than 3 vertices means the polygon only touches the face */
+        pf->n[f] = (nin >= 3) ? nin : 0;
+        for (i = 0; i < pf->n[f]; i++)
+        {
+            pf->x[f][i] = buf[0][i][1] / buf[0][i][0];
+            pf->y[f][i] = buf[0][i][2] / buf[0][i][0];
+        }
+        q3c_face_poly(pf, f, &qp);
+        if (qp.n > 0)
+        {
+            q3c_prepare_poly(&qp);
         }
     }
+    return 0;
+}
 
-    for (i = 0; i <= *multi_flag; i++)
+/* The piece of the polygon on face face_num */
+void q3c_face_poly(q3c_poly_faces *pf, char face_num, q3c_poly *qp)
+{
+    qp->n = pf->n[(int)face_num];
+    qp->x = pf->x[(int)face_num];
+    qp->y = pf->y[(int)face_num];
+    qp->ax = pf->ax[(int)face_num];
+    qp->ay = pf->ay[(int)face_num];
+}
+
+/* If no edge intersects the square, the centre classifies the whole
+ * square. Test the separating axes of the square and of each segment.
+ * This also catches a polygon contained in one cell and concave notches
+ * between interior corners, without dividing by horizontal/vertical slopes. */
+int q3c_poly_cover_check(q3c_poly *qp, q3c_coord_t xc, q3c_coord_t yc, q3c_coord_t size)
+{
+    const q3c_coord_t h = size / 2 + 1e-14;
+    int i;
+
+    for (i = 0; i < qp->n; i++)
     {
-        if (faces[i] == cur_face_num)
-        {
-            face_count = i;
-            break;
-        }
-    }
+        const q3c_coord_t x = qp->x[i] - xc, y = qp->y[i] - yc;
+        const q3c_coord_t dx = qp->ax[i], dy = qp->ay[i];
 
-    if (i == (*multi_flag + 1))
+        if ((x < -h && x + dx < -h) || (x > h && x + dx > h) ||
+            (y < -h && y + dy < -h) || (y > h && y + dy > h))
+            continue;
+        if (q3c_fabs(x * dy - y * dx) <= h * (q3c_fabs(dx) + q3c_fabs(dy)))
+            return Q3C_PARTIAL;
+    }
+    return q3c_check_point_in_poly(qp, xc, yc) ? Q3C_COVER : Q3C_DISJUNCT;
+}
+
+/* Check whether the point (ra0, dec0) is inside the polygon (n vertices ra,
+ * dec). With invocation == 0 the polygon is clipped to the faces and stored
+ * in pf, otherwise pf from a previous call with the same polygon is used.
+ * *too_large is set if the polygon does not lie within a hemisphere.
+ */
+int q3c_check_sphere_point_in_poly(struct q3c_prm *hprm, int n, const q3c_coord_t *ra, const q3c_coord_t *dec,
+                                   q3c_coord_t ra0, q3c_coord_t dec0, char *too_large, int invocation,
+                                   q3c_poly_faces *pf)
+{
+    q3c_coord_t X, Y;
+    q3c_ipix_t ipix;
+    char face_num;
+    q3c_poly qp;
+
+    if (invocation == 0 && q3c_poly_to_faces(n, ra, dec, pf))
     {
-        return 0;
+        *too_large = 1;
+        return Q3C_DISJUNCT;
     }
-
-    qp.x = xpj[face_count];
-    qp.y = ypj[face_count];
-    qp.ax = axpj[face_count];
-    qp.ay = aypj[face_count];
-
-    return q3c_check_point_in_poly(&qp, x0, y0);
+    q3c_ang2ipix_xy(hprm, ra0, dec0, &face_num, &ipix, &X, &Y);
+    q3c_face_poly(pf, face_num, &qp);
+    if (qp.n == 0)
+    {
+        return Q3C_DISJUNCT;
+    }
+    return q3c_check_point_in_poly(&qp, X, Y);
 }

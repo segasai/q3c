@@ -208,3 +208,69 @@
  t      | t         | t    | t              | t
 (1 row)
 
+Output format is unaligned.
+octant_misses|wedge_misses
+0|0
+(1 row)
+six_face_mismatches
+0
+(1 row)
+inside|notch|north|south
+t|f|t|f
+(1 row)
+shape|n_index|n_exact
+concave|16438|16438
+near_hemisphere|49858|49858
+octant|12388|12388
+random_01|3925|3925
+random_02|6115|6115
+random_03|7295|7295
+random_04|7527|7527
+random_05|8195|8195
+random_06|8180|8180
+random_07|8323|8323
+random_08|8654|8654
+random_09|8724|8724
+random_10|8614|8614
+random_11|8678|8678
+random_12|8703|8703
+random_13|6091|6091
+random_14|20623|20623
+random_15|22950|22950
+random_16|18426|18426
+random_17|21212|21212
+random_18|21697|21697
+random_19|19016|19016
+random_20|21046|21046
+random_21|21622|21622
+random_22|18798|18798
+random_23|19401|19401
+random_24|19149|19149
+random_25|10346|10346
+random_26|5524|5524
+random_27|10076|10076
+random_28|5735|5735
+random_29|10119|10119
+random_30|7297|7297
+random_31|11081|11081
+random_32|7900|7900
+random_33|9760|9760
+random_34|6762|6762
+random_35|8214|8214
+random_36|9180|9180
+random_37|40298|40298
+random_38|43012|43012
+random_39|43163|43163
+random_40|44087|44087
+random_41|43250|43250
+random_42|45506|45506
+random_43|45906|45906
+random_44|45675|45675
+random_45|45140|45140
+random_46|44409|44409
+random_47|45868|45868
+random_48|44871|44871
+six_faces|44451|44451
+southern|25991|25991
+wedge|22073|22073
+(54 rows)
