@@ -134,7 +134,7 @@ v·n_f), i.e. the face that the ray from the origin along v pierces. In
 components: take the coordinate of v with the largest absolute value,
 k = argmax(|x|, |y|, |z|), and its sign; then +z→0, +x→1, +y→2, -x→3, -y→4, -z→5.
 
-Tie breaking in the current code (matters only exactly on face edges):
+Tie breaking for angular inputs (matters only exactly on face edges):
 the equatorial face is chosen as `floor(((ra+45)/90) mod 4) + 1`, i.e. the
 half-open range ra ∈ [90(f-1)-45, 90(f-1)+45), so an equatorial-equatorial tie
 goes to the face with larger ra (x = y > 0 goes to face 2). The code then computes Y on that
@@ -248,9 +248,17 @@ the change had the same property.
 
 Each of these has its own equatorial / face 0 / face 5 branches:
 
-* `q3cube.c`: `q3c_ang2XY` (used by `q3c_ang2ipix_xy`, `q3c_get_facenum`),
-  `q3c_XY2ang` (used by `q3c_ipix2ang`, `q3c_xy2facenum`).
+* `q3cube.c`: `q3c_select_face` (used by `q3c_ang2XY` and `q3c_get_facenum`),
+  `q3c_ang2XY` and `q3c_XY2ang`.
 * `q3c_poly.c`: `q3c_project_poly`.
+
+Circles, ellipses and polygons share `q3c_xy2facenum` for finding neighbouring
+faces. Each probe from `q3c_multi_face_check` has exactly one of |X|, |Y| greater
+than 1. Its sign and axis select the neighbour directly from the edges in
+section 2. This avoids rounding a probe back onto the edge when converting
+to angles. For general inputs the larger of |X| and |Y| determines which
+edge to cross. On exact ties the helper prefers the original face, then
+the X neighbour. The probes never produce a tie.
 
 The circle and ellipse code (`q3c_circle_face`, `q3c_ellipse_face`) uses the
 vector form of section 6: the face enters only through the signed permutation

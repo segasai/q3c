@@ -69,3 +69,28 @@ from (values (-25.75,  67.50,  244326859057059225),
              (166.50, -22.25, 3695363486926641513),
              (266.25,  19.75, 5322080616450692755),
              (312.50, -71.25, 6430990158141670679)) as t(ra, dec, ipix);
+
+-- Rounding in the level calculation made the padded box span three columns.
+-- Using only the outer columns dropped the middle one, including the centre.
+select q3c_radial_query(ra, 0, ra, 0, 7.018121733963044) as cone,
+       q3c_ellipse_query(ra, 0, ra, 0, 7.018121733963045, 0.5, 90) as ellipse
+from (values (7.018121733963243::float8)) as t(ra);
+
+-- The polygon starts on face 0 and extends just onto face 2. Converting the
+-- probe back to angles rounded it onto face 0 again (x86-64 glibc).
+select q3c_in_poly(90, 45, p) as inside, q3c_poly_query(90, 45, p) as queried
+from (values (array[88.8, 50, 89.9999992, 44.99999999999999,
+                    90.0000008, 44.99999999999999, 91, 50]::float8[])) as t(p);
+
+-- Cross each cube edge in both directions, rotating the six cases by 90 degrees.
+select bool_and(q3c_join(ra0, dec0, ra, dec, 1)) as joined,
+       bool_and(q3c_radial_query(ra, dec, ra0, dec0, 1)) as cone,
+       bool_and(q3c_ellipse_join(ra0, dec0, ra, dec, 1, 0.5, 0)) as ellipse_joined,
+       bool_and(q3c_ellipse_query(ra, dec, ra0, dec0, 1, 0.5, 0)) as ellipse
+from (select (rot + a0)::float8 as ra0, d0::float8 as dec0,
+             (rot + a)::float8 as ra, d::float8 as dec
+      from generate_series(0, 270, 90) as rotations(rot)
+      cross join (values (44.9, 0, 45.1, 0), (45.1, 0, 44.9, 0),
+                         (0, 44.9, 0, 45.1), (0, 45.1, 0, 44.9),
+                         (0, -44.9, 0, -45.1), (0, -45.1, 0, -44.9)) as edges(a0, d0, a, d)
+     ) as points;

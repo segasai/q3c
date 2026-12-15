@@ -188,3 +188,18 @@
  t
 (1 row)
 
+ cone | ellipse 
+------+---------
+ t    | t
+(1 row)
+
+ inside | queried 
+--------+---------
+ t      | t
+(1 row)
+
+ joined | cone | ellipse_joined | ellipse 
+--------+------+----------------+---------
+ t      | t    | t              | t
+(1 row)
+

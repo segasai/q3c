@@ -666,15 +666,38 @@ q3c_coord_t q3c_pixarea(struct q3c_prm *hprm, q3c_ipix_t ipix, int depth)
     return result;
 }
 
-/* Find the face which contains the point with face coordinates (X, Y)
- * relative to face face_num0; X, Y may lie outside [-1, 1]
+/* Find the face containing (X, Y) relative to face_num0. The ray has
+ * components (1, X, Y) in the face frame, so the largest absolute component
+ * selects the face. Each probe from q3c_multi_face_check() lies strictly
+ * beyond one edge. Converting it to angles can round it back onto that edge.
  */
 char q3c_xy2facenum(q3c_coord_t X, q3c_coord_t Y, char face_num0)
 {
-    q3c_coord_t ra = 0, dec = 0;
+    /* Neighbours along -X, +X, -Y, +Y (COORDINATES.md section 2). */
+    static const char neighbours[6][4] = {
+        {4, 2, 1, 3}, /* north */
+        {4, 2, 5, 0},
+        {1, 3, 5, 0},
+        {2, 4, 5, 0},
+        {3, 1, 5, 0},
+        {4, 2, 3, 1}  /* south */
+    };
+    const q3c_coord_t ax = q3c_fabs(X), ay = q3c_fabs(Y);
 
-    q3c_XY2ang(face_num0, X, Y, &ra, &dec);
-    return q3c_get_facenum(ra, dec);
+    if ((unsigned)face_num0 >= 6)
+    {
+        return 1; /* Preserve the previous fallback to (ra, dec) = (0, 0). */
+    }
+    /* On ties prefer the original face, then the X neighbour. */
+    if (ax <= 1 && ay <= 1)
+    {
+        return face_num0;
+    }
+    if (ax >= ay)
+    {
+        return neighbours[(int)face_num0][X > 0];
+    }
+    return neighbours[(int)face_num0][2 + (Y > 0)];
 }
 
 /* Initialization of the Q3CUBE structure
