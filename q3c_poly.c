@@ -103,17 +103,18 @@ void q3c_get_minmax_poly(q3c_poly *qp, q3c_coord_t *xmin, q3c_coord_t *xmax, q3c
     *ymax = yma;
 }
 
-/* Sutherland-Hodgman clipping against normal . p >= 0. Keep vertices
+/* Sutherland-Hodgman clipping against normal . p + offset >= 0. Keep vertices
  * on the plane once, interpolating only for strict sign changes. */
-static int clip_plane(int n, const q3c_coord_t in[][3], q3c_coord_t out[][3], const q3c_coord_t normal[3])
+static int clip_plane(int n, const q3c_coord_t in[][3], q3c_coord_t out[][3], const q3c_coord_t normal[3],
+                      q3c_coord_t offset)
 {
     int i, j, count = 0;
 
     for (i = 0; i < n; i++)
     {
         const q3c_coord_t *a = in[i], *b = in[(i + 1) % n];
-        const q3c_coord_t da = normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2];
-        const q3c_coord_t db = normal[0] * b[0] + normal[1] * b[1] + normal[2] * b[2];
+        const q3c_coord_t da = normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2] + offset;
+        const q3c_coord_t db = normal[0] * b[0] + normal[1] * b[1] + normal[2] * b[2] + offset;
 
         if (da >= 0)
         {
@@ -155,8 +156,7 @@ static int in_hemisphere(int n, const q3c_coord_t v[][3])
         {
             q3c_coord_t normal[3];
             q3c_to_face_frame(f, v[i], normal);
-            normal[0] -= eps;
-            count = clip_plane(count, buf[i % 2], buf[1 - i % 2], normal);
+            count = clip_plane(count, buf[i % 2], buf[1 - i % 2], normal, -eps);
             /* Guard the next cut even if rounding destroys convexity. */
             if (count > Q3C_MAX_N_POLY_VERTEX + 4)
                 return 0;
@@ -176,14 +176,17 @@ static int in_hemisphere(int n, const q3c_coord_t v[][3])
  * t = (v.n_f, v.u_f, v.w_f). The clipping is done in 3D (Sutherland-Hodgman,
  * interpolating linearly along the chords, which project onto the great
  * circle arcs), so it is exact and needs no projection of the vertices far
- * from the face. The pyramids are enlarged by a relative 1e-12 so that a
- * point on a face edge is never outside the piece of its own face because of
- * rounding.
+ * from the face. Keep the cuts just outside the face to protect seams.
+ * Near a hemisphere the relative margin shrinks with t0, but interpolation
+ * of unit-scale coordinates still incurs absolute roundoff. Add a small
+ * absolute margin before projection. Keep 2*pad below the hemisphere
+ * margin since any survivor with t0 <= 0 would have |t0|+|t1|+|t2| <= 2*pad.
  * Returns 1 if the polygon does not lie within an open hemisphere.
  */
 char q3c_poly_to_faces(int n, const q3c_coord_t *ra, const q3c_coord_t *dec, q3c_poly_faces *pf)
 {
     const q3c_coord_t lim = 1 + 1e-12;
+    const q3c_coord_t pad = 2e-15;
     q3c_coord_t v[Q3C_MAX_N_POLY_VERTEX][3], buf[2][Q3C_MAX_N_FACE_VERTEX][3], sa, ca, sd, cd;
     int i, k, f, nin;
     q3c_poly qp;
@@ -217,13 +220,13 @@ char q3c_poly_to_faces(int n, const q3c_coord_t *ra, const q3c_coord_t *dec, q3c
         {
             q3c_to_face_frame(f, v[i], buf[0][i]);
         }
-        /* clip by the half-spaces lim t0 + t1 >= 0, lim t0 - t1 >= 0, then the same with t2 */
+        /* Clip to |t1|, |t2| <= lim * t0 + pad. */
         nin = n;
         for (k = 0; k < 4 && nin; k++)
         {
             q3c_coord_t normal[3] = {lim, 0, 0};
             normal[1 + k / 2] = (k % 2) ? -1 : 1;
-            nin = clip_plane(nin, buf[k % 2], buf[1 - k % 2], normal);
+            nin = clip_plane(nin, buf[k % 2], buf[1 - k % 2], normal, pad);
         }
         /* fewer than 3 vertices means the polygon only touches the face */
         pf->n[f] = (nin >= 3) ? nin : 0;

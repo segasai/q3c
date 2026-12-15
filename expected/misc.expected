@@ -218,6 +218,9 @@ six_face_mismatches
 inside|notch|north|south
 t|f|t|f
 (1 row)
+north_misses|south_misses
+0|0
+(1 row)
 shape|n_index|n_exact
 concave|16438|16438
 near_hemisphere|49858|49858

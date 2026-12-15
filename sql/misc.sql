@@ -130,6 +130,19 @@ select q3c_poly_query(0, -20, array[300,-30, 60,-30, 60,30, 0,0, 300,30, 300,-30
        q3c_in_poly(0, 90, array[0,0.00001, 120,0.00001, 240,0.00001]) as north,
        q3c_in_poly(0, -90, array[0,0.00001, 120,0.00001, 240,0.00001]) as south;
 
+-- Rotate two nearly hemispherical triangles through one period. All the
+-- seam and corner probes are strictly inside. At 1e-12 degrees even a
+-- relative clipping margin of 0.1% can lose points to roundoff.
+select count(*) filter (where q3c_in_poly(ra, dec,
+           array[r,h, r+120,h, r+240,h]) is not true) as north_misses,
+       count(*) filter (where q3c_in_poly(ra, -dec,
+           array[r,-h, r+120,-h, r+240,-h]) is not true) as south_misses
+from (values (1e-5::float8), (1e-12::float8)) as heights(h)
+cross join generate_series(0,119) as rotations(r)
+cross join generate_series(0,270,90) as quadrants(q)
+cross join lateral (values (q+45, 10), (q, 45),
+                           (q+45, degrees(atan(1/sqrt(2::float8))))) as points(ra, dec);
+
 -- Both counts must match the independent reference in utils/large_poly_counts.py.
 select shape,
        (select count(*) from test_small where q3c_poly_query(ra, dec, poly)) as n_index,
