@@ -168,3 +168,43 @@
  t
 (1 row)
 
+ cone_mismatch | ellipse_mismatch 
+---------------+------------------
+             0 |                0
+(1 row)
+
+ joined | queried 
+--------+---------
+ t      | t
+(1 row)
+
+ joined | queried 
+--------+---------
+ t      | t
+(1 row)
+
+ same_pixels 
+-------------
+ t
+(1 row)
+
+ cone | ellipse 
+------+---------
+ t    | t
+(1 row)
+
+ inside | queried 
+--------+---------
+ t      | t
+(1 row)
+
+ joined | cone | ellipse_joined | ellipse 
+--------+------+----------------+---------
+ t      | t    | t              | t
+(1 row)
+
+ joined | pm_joined | cone | ellipse_joined | ellipse 
+--------+-----------+------+----------------+---------
+ t      | t         | t    | t              | t
+(1 row)
+
