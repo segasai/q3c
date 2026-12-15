@@ -51,8 +51,9 @@ typedef struct
     q3c_coord_t x0, y0, axx, ayy, axy, ax, ay, a;
 } q3c_conic;
 
-static char q3c_face_setup(char face_num, q3c_region region, void *region_data, q3c_coord_t *xmin, q3c_coord_t *xmax,
-                           q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *c, char *full_flag);
+static inline char q3c_face_setup(char face_num, q3c_region region, void *region_data, q3c_coord_t *xmin,
+                                  q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *c,
+                                  char *full_flag);
 
 void q3c_get_version(char *out, int maxchar)
 {
@@ -84,26 +85,45 @@ q3c_coord_t q3c_sindist(q3c_coord_t ra1, q3c_coord_t dec1, q3c_coord_t ra2, q3c_
     return x * (z - y) + y;
 }
 
+/* Select the equatorial face by ra, then switch to a polar face if |Y| > 1.
+ * Return the intermediate values so q3c_ang2XY() can reuse them without
+ * making q3c_get_facenum() compute the full projection.
+ */
+static inline char q3c_select_face(q3c_coord_t ra, q3c_coord_t dec, q3c_coord_t *ra1, q3c_coord_t *tan_dec,
+                                   q3c_coord_t *Y)
+{
+    char face_num = q3c_fmod((ra + 45) / 90, 4);
+
+    *ra1 = Q3C_DEGRA * (ra - 90 * (q3c_coord_t)face_num);
+    *tan_dec = q3c_tan(Q3C_DEGRA * dec);
+    *Y = *tan_dec / q3c_cos(*ra1);
+    if (*Y > 1)
+    {
+        return 0;
+    }
+    if (*Y < -1)
+    {
+        return 5;
+    }
+    return face_num + 1;
+}
+
 /* (ra, dec) in degrees, 0<=ra<360 -> face number and the face coordinates
- * X, Y in [-1, 1] (COORDINATES.md section 3). The equatorial face is
- * selected by ra first and replaced by a polar one if |Y| > 1 there.
+ * X, Y in [-1, 1] (COORDINATES.md section 3).
  */
 static char q3c_ang2XY(q3c_coord_t ra, q3c_coord_t dec, q3c_coord_t *X, q3c_coord_t *Y)
 {
-    char face_num = q3c_fmod((ra + 45) / 90, 4);
-    const q3c_coord_t ra1 = Q3C_DEGRA * (ra - 90 * (q3c_coord_t)face_num), tan_dec = q3c_tan(Q3C_DEGRA * dec);
-    q3c_coord_t inv_tan_dec;
+    q3c_coord_t ra1, tan_dec, inv_tan_dec;
+    char face_num = q3c_select_face(ra, dec, &ra1, &tan_dec, Y);
 
-    *X = q3c_tan(ra1);
-    *Y = tan_dec / q3c_cos(ra1);
-    if (!(*Y > 1 || *Y < -1))
+    if (face_num != 0 && face_num != 5)
     {
-        return face_num + 1;
+        *X = q3c_tan(ra1);
+        return face_num;
     }
     /* (X, Y) = cot(dec) (sin ra, -cos ra) on face 0 and
      * (X, Y) = -cot(dec) (sin ra, cos ra) on face 5
      */
-    face_num = (*Y > 1) ? 0 : 5;
     inv_tan_dec = 1 / tan_dec;
     q3c_sincos(Q3C_DEGRA * ra, *X, *Y);
     *X *= (face_num == 0 ? inv_tan_dec : -inv_tan_dec);
@@ -168,7 +188,7 @@ void q3c_ang2ipix(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q3c_i
  */
 char q3c_get_facenum(q3c_coord_t ra, q3c_coord_t dec)
 {
-    q3c_coord_t X, Y;
+    q3c_coord_t ra1, tan_dec, Y;
 
     if (dec >= 90)
     /* Poles */
@@ -179,7 +199,7 @@ char q3c_get_facenum(q3c_coord_t ra, q3c_coord_t dec)
     {
         return 5;
     }
-    return q3c_ang2XY(ra, dec, &X, &Y);
+    return q3c_select_face(ra, dec, &ra1, &tan_dec, &Y);
 }
 
 /* get the main cube face number for a given region
@@ -295,7 +315,8 @@ static q3c_ipix_t q3c_box_level(q3c_ipix_t nside, q3c_coord_t xmin, q3c_coord_t 
     {
         esize = 2 / (q3c_coord_t)nside;
     }
-    return 1 << ((q3c_ipix_t)(-q3c_ceil(q3c_log(esize / 2) / Q3C_LG2)));
+    /* The binary exponent gives floor(log2(2 / esize)) directly. */
+    return 1 << q3c_ilogb(2 / esize);
 }
 
 /* Clamp the box (xmin,xmax,ymin,ymax) to the face, i.e. [-1,1] in
@@ -843,9 +864,9 @@ static void q3c_to_face_frame(char face_num, const q3c_coord_t v[3], q3c_coord_t
  * When the curve on the face is not an ellipse (B00 >= 0) *full_flag is set
  * and the box is [-2,2]x[-2,2], i.e. larger than the face.
  */
-static void q3c_ellipse_face(char face_num, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t rad, q3c_coord_t e,
-                             q3c_coord_t PA, q3c_coord_t *xmin, q3c_coord_t *xmax, q3c_coord_t *ymin,
-                             q3c_coord_t *ymax, q3c_conic *cn, char *full_flag)
+static inline void q3c_ellipse_face(char face_num, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t rad, q3c_coord_t e,
+                                    q3c_coord_t PA, q3c_coord_t *xmin, q3c_coord_t *xmax, q3c_coord_t *ymin,
+                                    q3c_coord_t *ymax, q3c_conic *cn, char *full_flag)
 {
     const q3c_coord_t e2 = 1 - e * e;
     q3c_coord_t sa, ca, sd, cd, sp, cp, s, k, v[3], c[3], m[3], n[3], P, Dx, Dy;
@@ -903,8 +924,9 @@ static void q3c_ellipse_face(char face_num, q3c_coord_t ra0, q3c_coord_t dec0, q
  * and radius rad (degrees). This is q3c_ellipse_face() for e = 0, where
  * m m^T + n n^T = I - c c^T, so A = k^2 I - c c^T and B = s^2 I - c c^T.
  */
-static void q3c_circle_face(char face_num, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t rad, q3c_coord_t *xmin,
-                            q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *cn, char *full_flag)
+static inline void q3c_circle_face(char face_num, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t rad, q3c_coord_t *xmin,
+                                   q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *cn,
+                                   char *full_flag)
 {
     q3c_coord_t sa, ca, sd, cd, s, k, v[3], c[3], P, Dx, Dy;
 
@@ -1231,8 +1253,9 @@ static int q3c_output_stack(struct q3c_prm *hprm, struct q3c_square *out_stack, 
  * polygon projected on the face (q3c_get_nearby() is never called for those).
  * Returns 1 when the polygon is too large to be projected on the face.
  */
-static char q3c_face_setup(char face_num, q3c_region region, void *region_data, q3c_coord_t *xmin, q3c_coord_t *xmax,
-                           q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *c, char *full_flag)
+static inline char q3c_face_setup(char face_num, q3c_region region, void *region_data, q3c_coord_t *xmin,
+                                  q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *c,
+                                  char *full_flag)
 {
     switch (region)
     {

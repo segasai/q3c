@@ -79,6 +79,7 @@ typedef double q3c_coord_t;
 #define q3c_atan2(a, b) atan2(a, b)
 #define q3c_sqrt(a) sqrt(a)
 #define q3c_log(a) log(a)
+#define q3c_ilogb(a) ilogb(a)
 #define q3c_ceil(a) ceil(a)
 #define Q3C_COORD_FMT "%f"
 #define Q3C_PI 3.1415926535897932384626433832795028841968
@@ -111,6 +112,7 @@ typedef long double q3c_coord_t;
 #define q3c_atan2(a, b) atan2l(a, b)
 #define q3c_sqrt(a) sqrtl(a)
 #define q3c_log(a) logl(a)
+#define q3c_ilogb(a) ilogbl(a)
 #define q3c_ceil(a) ceill(a)
 #define Q3C_COORD_FMT "%.15Lf"
 #define Q3C_PI 3.1415926535897932384626433832795028841968L
