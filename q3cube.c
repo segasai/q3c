@@ -872,6 +872,44 @@ static void q3c_to_face_frame(char face_num, const q3c_coord_t v[3], q3c_coord_t
     }
 }
 
+/* The bounds lo and hi along axis i (1 for X, 2 for Y) are the roots of
+ *     P t^2 - 2 b t + a = 0,    P = -B00 > 0, b = -B0i, a = -Bii
+ * for the dual conic B below. The quadratic formula gives
+ *     lo = (b - sqrt_discriminant) / P,  hi = (b + sqrt_discriminant) / P.
+ * Here sqrt_discriminant = sqrt(b^2 - P a) is the square root of the
+ * reduced discriminant. The caller computes it as s sqrt(Dx) or s sqrt(Dy)
+ * to avoid subtracting nearly equal terms for tiny regions.
+ *
+ * When the projection is nearly parabolic, P is small and sqrt_discriminant
+ * is close to |b|. One numerator then loses precision by cancellation.
+ * Dividing that error by P can move the finite bound past the face edge
+ * and cause us to skip a face that the region actually touches.
+ *
+ * Choose the sign that adds magnitudes, giving q = b - sqrt_discriminant
+ * for b < 0 and q = b + sqrt_discriminant otherwise. Since P > 0, q/P is
+ * lo in the first case and hi in the second. Their product is a/P, so the
+ * other bound is a/q. Handle the double root separately to avoid 0/0
+ * when b and sqrt_discriminant are both zero.
+ */
+static inline void q3c_conic_bounds(q3c_coord_t P, q3c_coord_t b, q3c_coord_t a, q3c_coord_t sqrt_discriminant,
+                                    q3c_coord_t *lo, q3c_coord_t *hi)
+{
+    if (sqrt_discriminant == 0)
+    {
+        *lo = *hi = b / P;
+    }
+    else if (b < 0)
+    {
+        *lo = (b - sqrt_discriminant) / P;
+        *hi = a / (b - sqrt_discriminant);
+    }
+    else
+    {
+        *lo = a / (b + sqrt_discriminant);
+        *hi = (b + sqrt_discriminant) / P;
+    }
+}
+
 /* Bounding box (xmin, xmax, ymin, ymax) and the conic cn on face face_num of
  * the ellipse with centre (ra0, dec0), semi-major axis rad, eccentricity e and
  * positional angle PA (all in degrees), defined as in q3c_in_ellipse().
@@ -907,8 +945,8 @@ static inline void q3c_ellipse_face(char face_num, q3c_coord_t ra0, q3c_coord_t 
     q3c_to_face_frame(face_num, v, n);
 
 #define A(i, j) (k * k * (e2 * m[i] * m[j] + n[i] * n[j]) - e2 * s * s * c[i] * c[j])
-#define S(i, j) (m[i] * m[j] + e2 * n[i] * n[j])
-    P = k * k * c[0] * c[0] - s * s * S(0, 0); /* -B00 */
+#define B(i, j) (s * s * (m[i] * m[j] + e2 * n[i] * n[j]) - k * k * c[i] * c[j])
+    P = -B(0, 0);
     /* (B01^2 - B00 B11) / s^2 and (B02^2 - B00 B22) / s^2.
      * Since c, m, n are orthonormal, these minors are A22 and A11.
      * This avoids subtracting nearly equal products for thin ellipses. */
@@ -934,13 +972,10 @@ static inline void q3c_ellipse_face(char face_num, q3c_coord_t ra0, q3c_coord_t 
     cn->ax = -2 * e2 * s * s * c[1] / c[0];
     cn->ay = -2 * e2 * s * s * c[2] / c[0];
     cn->a = -e2 * s * s / (c[0] * c[0]);
-    /* the box edges X = (-B01 -+ s sqrt(Dx)) / -B00, written relative to X0 */
-    *xmin = cn->x0 + (s * s * (c[1] * S(0, 0) - c[0] * S(0, 1)) / c[0] - s * q3c_sqrt(Dx)) / P;
-    *xmax = cn->x0 + (s * s * (c[1] * S(0, 0) - c[0] * S(0, 1)) / c[0] + s * q3c_sqrt(Dx)) / P;
-    *ymin = cn->y0 + (s * s * (c[2] * S(0, 0) - c[0] * S(0, 2)) / c[0] - s * q3c_sqrt(Dy)) / P;
-    *ymax = cn->y0 + (s * s * (c[2] * S(0, 0) - c[0] * S(0, 2)) / c[0] + s * q3c_sqrt(Dy)) / P;
+    q3c_conic_bounds(P, -B(0, 1), -B(1, 1), s * q3c_sqrt(Dx), xmin, xmax);
+    q3c_conic_bounds(P, -B(0, 2), -B(2, 2), s * q3c_sqrt(Dy), ymin, ymax);
 #undef A
-#undef S
+#undef B
 }
 
 /* Bounding box and conic on face face_num of the circle with centre (ra0, dec0)
@@ -979,10 +1014,8 @@ static inline void q3c_circle_face(char face_num, q3c_coord_t ra0, q3c_coord_t d
     cn->ax = -2 * s * s * c[1] / c[0];
     cn->ay = -2 * s * s * c[2] / c[0];
     cn->a = -s * s / (c[0] * c[0]);
-    *xmin = cn->x0 + (s * s * c[1] / c[0] - s * q3c_sqrt(Dx)) / P;
-    *xmax = cn->x0 + (s * s * c[1] / c[0] + s * q3c_sqrt(Dx)) / P;
-    *ymin = cn->y0 + (s * s * c[2] / c[0] - s * q3c_sqrt(Dy)) / P;
-    *ymax = cn->y0 + (s * s * c[2] / c[0] + s * q3c_sqrt(Dy)) / P;
+    q3c_conic_bounds(P, c[0] * c[1], c[1] * c[1] - s * s, s * q3c_sqrt(Dx), xmin, xmax);
+    q3c_conic_bounds(P, c[0] * c[2], c[2] * c[2] - s * s, s * q3c_sqrt(Dy), ymin, ymax);
 }
 
 /* Function checking whether the square with center xc_cur, yc_cur and the

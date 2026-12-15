@@ -203,3 +203,8 @@
  t      | t    | t              | t
 (1 row)
 
+ joined | pm_joined | cone | ellipse_joined | ellipse 
+--------+-----------+------+----------------+---------
+ t      | t         | t    | t              | t
+(1 row)
+

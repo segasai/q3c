@@ -94,3 +94,17 @@ from (select (rot + a0)::float8 as ra0, d0::float8 as dec0,
                          (0, 44.9, 0, 45.1), (0, 45.1, 0, 44.9),
                          (0, -44.9, 0, -45.1), (0, -45.1, 0, -44.9)) as edges(a0, d0, a, d)
      ) as points;
+
+-- Nearly parabolic projections on a neighbouring face. Cancellation in the
+-- finite bound used to put the whole box outside the face. Exercise both
+-- signs of X and Y and a non-circular ellipse aligned with the crossing.
+select bool_and(q3c_join(a, d, x, y, r)) as joined,
+       bool_and(q3c_join_pm(a, d, 0, 0, 1, 2000, x, y, 2000, 0, r)) as pm_joined,
+       bool_and(q3c_radial_query(x, y, a, d, r)) as cone,
+       bool_and(q3c_ellipse_join(a, d, x, y, r, ratio, pa)) as ellipse_joined,
+       bool_and(q3c_ellipse_query(x, y, a, d, r, ratio, pa)) as ellipse
+from (values (22.500000017::float8, 30::float8, 45.00000001::float8, 32.002::float8, 19.35459615165045, 1, 0),
+             (22.50000008, 0, 45.00000004, 0, 22.5, 0.5, 90),
+             (67.49999992, 0, 44.99999996, 0, 22.5, 0.5, 90),
+             (0, 22.50000008, 0, 45.00000004, 22.5, 0.5, 0),
+             (0, -22.50000008, 0, -45.00000004, 22.5, 0.5, 0)) as t(a, d, x, y, r, ratio, pa);
