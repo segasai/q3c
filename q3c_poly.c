@@ -22,39 +22,40 @@
 
 #include "common.h"
 
-static void prepare_edges(q3c_face_poly *qp)
+/* For each projected vertex i, store dX[i] = X[i+1] - X[i] and
+ * dY[i] = Y[i+1] - Y[i]. The last edge goes back to vertex zero. */
+static void prepare_poly_edges(q3c_face_poly *qp)
 {
-    /* Compute the sides of the polygon for a given projection */
     int n = qp->n - 1;
     int i;
-    q3c_coord_t *ax = qp->ax;
-    q3c_coord_t *ay = qp->ay;
-    q3c_coord_t *x = qp->x;
-    q3c_coord_t *y = qp->y;
+    q3c_coord_t *dX = qp->ax;
+    q3c_coord_t *dY = qp->ay;
+    q3c_coord_t *X = qp->x;
+    q3c_coord_t *Y = qp->y;
 
     for (i = 0; i < n; i++)
     {
-        ax[i] = x[i + 1] - x[i];
-        ay[i] = y[i + 1] - y[i];
+        dX[i] = X[i + 1] - X[i];
+        dY[i] = Y[i + 1] - Y[i];
     }
-    ax[i] = x[0] - x[i];
-    ay[i] = y[0] - y[i];
+    dX[i] = X[0] - X[i];
+    dY[i] = Y[0] - Y[i];
 }
 
-/* A ray from (x0,y0) towards increasing X crosses an odd number of edges
+/* A ray from (X0,Y0) towards increasing X crosses an odd number of edges
  * for an interior point. Count only one endpoint of each edge in Y so
  * that a crossing at a shared vertex is counted once. */
-static int q3c_check_point_in_poly(const q3c_face_poly *qp, q3c_coord_t x0, q3c_coord_t y0)
+static int q3c_check_point_in_poly(const q3c_face_poly *qp, q3c_coord_t X0, q3c_coord_t Y0)
 {
     int i, n = qp->n;
-    const q3c_coord_t *y = qp->y;
-    const q3c_coord_t *x = qp->x;
-    const q3c_coord_t *ax = qp->ax;
-    const q3c_coord_t *ay = qp->ay;
+    const q3c_coord_t *Y = qp->y;
+    const q3c_coord_t *X = qp->x;
+    const q3c_coord_t *dX = qp->ax;
+    const q3c_coord_t *dY = qp->ay;
     int result = !Q3C_DISJUNCT;
     for (i = 0; i < n; i++)
     {
-        if (((y0 <= y[i]) == (y0 > y[(i + 1) % n])) && ((x0 - x[i]) < (y0 - y[i]) * ax[i] / ay[i]))
+        if (((Y0 <= Y[i]) == (Y0 > Y[(i + 1) % n])) && ((X0 - X[i]) < (Y0 - Y[i]) * dX[i] / dY[i]))
         {
             result = !result;
         }
@@ -62,61 +63,68 @@ static int q3c_check_point_in_poly(const q3c_face_poly *qp, q3c_coord_t x0, q3c_
     return !result;
 }
 
-void q3c_get_minmax_poly(const q3c_face_poly *qp, q3c_coord_t *xmin, q3c_coord_t *xmax,
-                         q3c_coord_t *ymin, q3c_coord_t *ymax)
+void q3c_get_minmax_poly(const q3c_face_poly *qp, q3c_coord_t *Xmin, q3c_coord_t *Xmax,
+                         q3c_coord_t *Ymin, q3c_coord_t *Ymax)
 {
     /* Compute the bounding box of the polygon in the current face */
     int i;
     const int n = qp->n;
-    const q3c_coord_t *x = qp->x, *y = qp->y;
+    const q3c_coord_t *X = qp->x, *Y = qp->y;
     q3c_coord_t t;
-    q3c_coord_t xmi, xma, ymi, yma;
+    q3c_coord_t minX, maxX, minY, maxY;
 
-    xmi = x[0];
-    xma = x[0];
-    ymi = y[0];
-    yma = y[0];
+    minX = X[0];
+    maxX = X[0];
+    minY = Y[0];
+    maxY = Y[0];
 
     for (i = 1; i < n; i++)
     {
-        t = x[i];
-        if (t > xma)
+        t = X[i];
+        if (t > maxX)
         {
-            xma = t;
+            maxX = t;
         }
-        else if (t < xmi)
+        else if (t < minX)
         {
-            xmi = t;
+            minX = t;
         }
 
-        t = y[i];
+        t = Y[i];
 
-        if (t > yma)
+        if (t > maxY)
         {
-            yma = t;
+            maxY = t;
         }
-        else if (t < ymi)
+        else if (t < minY)
         {
-            ymi = t;
+            minY = t;
         }
     }
 
-    *xmin = xmi;
-    *xmax = xma;
-    *ymin = ymi;
-    *ymax = yma;
+    *Xmin = minX;
+    *Xmax = maxX;
+    *Ymin = minY;
+    *Ymax = maxY;
 }
 
-/* The input in[] holds n ordered 3D vertices. Clip the polygon to the
- * side of the plane where d(p) = dot(normal, p) + offset >= 0
- * (Sutherland-Hodgman). Write the vertices in order to a separate buffer
- * out[] and return their count, or zero if nothing remains.
+/* The array in[] holds n ordered 3D vertices. Use Sutherland-Hodgman
+ * clipping against one plane, keeping the side where
+ *     d(p) = dot(normal, p) + offset >= 0.
+ * Here normal is perpendicular to the cutting plane. For example, with
+ * zero offset, (1,-1,0) keeps x >= y. This is just one of the four
+ * conditions for the +x face. Its face normal is (1,0,0).
  *
  * Visit every edge a -> b, including the last vertex back to the first.
  * Keep a if it is inside or on the plane. If the endpoints are strictly
  * on opposite sides, also insert the crossing. Along a + u*(b-a), d
  * varies linearly from da to db, so the crossing is at u = da/(da-db).
- * A vertex on the plane is already kept and needs no extra crossing. */
+ * A vertex on the plane is already kept and needs no extra crossing.
+ *
+ * Write vertices in order to out[] and return their count (zero if empty).
+ * A cut can add vertices, so writing into in[] could overwrite unread
+ * input. For successive cuts the caller swaps the roles of two arrays,
+ * using the output of each cut as the next input. */
 static int clip_plane(int n, const q3c_coord_t in[][3], q3c_coord_t out[][3], const q3c_coord_t normal[3],
                       q3c_coord_t offset)
 {
@@ -149,12 +157,17 @@ static int clip_plane(int n, const q3c_coord_t in[][3], q3c_coord_t out[][3], co
  * success on small polygons. A failed guess, even the average direction,
  * cannot rule out other centres.
  *
- * Search all possible centres by considering each cube face in turn.
- * In that face's coordinates any candidate h can be scaled to (1,X,Y)
- * with X,Y in [-1,1]. A vertex (a,b,c) requires a + b*X + c*Y > 0.
- * This cuts the square of candidate centres along a straight line.
- * After each cut the remaining points satisfy every vertex seen so far.
- * Any nonempty result after the last cut gives a valid centre.
+ * The input vertices v[] stay fixed. We clip a second polygon whose
+ * interior and boundary represent all possible hemisphere centres still
+ * under consideration on one cube face. Initially it is the whole square
+ * -1 <= X,Y <= 1, since every direction on that face can be written as
+ * h = (1,X,Y) up to a positive scale factor.
+ *
+ * Each input vertex (a,b,c) in this frame requires a + b*X + c*Y >= eps.
+ * For example, (0,1,0) keeps X >= eps, then (0,0,1) keeps Y >= eps
+ * within that remaining region. After the last cut every point left
+ * satisfies all vertices. If the polygon becomes empty, try the next
+ * face. The six faces cover all possible directions of h.
  *
  * The small positive margin rejects antipodal pairs despite roundoff.
  * Each cut adds at most one vertex to the convex region of candidates. */
@@ -221,10 +234,12 @@ int q3c_prepare_poly(const q3c_poly *poly, q3c_prepared_poly *prepared)
     for (i = 0; i < n; i++)
     {
         q3c_sincos(ra[i] * Q3C_DEGRA, sa, ca);
-        /* Positive rescaling of each ray leaves the great-circle arcs
-         * unchanged. Near the equator use tan(dec) directly, as in
-         * q3c_ang2XY, to avoid losing a bit at the 45 degree face edge.
-         * Keep the components bounded near the poles. */
+        /* Dividing the Cartesian vector by cos(dec) gives the same
+         * direction with z = tan(dec). This matches q3c_ang2XY on
+         * equatorial faces. Near the 45 degree face boundary the rounding
+         * difference between tan(dec) and sin(dec)/cos(dec) can change
+         * which side of a polygon edge a point falls on. Near the poles
+         * keep the original vector to avoid large tangents. */
         if (q3c_fabs(dec[i]) <= 45)
         {
             cd = 1;
@@ -247,7 +262,9 @@ int q3c_prepare_poly(const q3c_poly *poly, q3c_prepared_poly *prepared)
         for (i = 0; i < n; i++)
             q3c_to_face_frame(f, v[i], buf[0][i]);
 
-        /* Alternate the buffers. After four cuts the result is in buf[0]. */
+        /* Cut k reads buf[k % 2] and writes the remaining vertices to
+         * the other array. The four cuts go 0 -> 1 -> 0 -> 1 -> 0,
+         * so any vertices left to project are in buf[0]. */
         nin = n;
         for (k = 0; k < 4 && nin; k++)
             nin = clip_plane(nin, buf[k % 2], buf[1 - k % 2], normals[k], pad);
@@ -260,39 +277,41 @@ int q3c_prepare_poly(const q3c_poly *poly, q3c_prepared_poly *prepared)
             face->x[i] = buf[0][i][1] / buf[0][i][0];
             face->y[i] = buf[0][i][2] / buf[0][i][0];
         }
-        prepare_edges(face);
+        prepare_poly_edges(face);
     }
     return 0;
 }
 
-/* Classify a square cell on one face. Any edge meeting the cell makes it
- * partial, including an edge entirely inside the cell. If no edge meets
- * the cell, every point has the same membership as the centre. */
-int q3c_poly_cover_check(const q3c_face_poly *qp, q3c_coord_t xc, q3c_coord_t yc, q3c_coord_t size)
+/* Test the square centred at (Xc,Yc) with side length size in face
+ * coordinates. Return Q3C_PARTIAL if a polygon edge touches, crosses or
+ * lies inside the square. Otherwise the centre tells us whether the
+ * whole square is inside (Q3C_COVER) or outside (Q3C_DISJUNCT). */
+int q3c_poly_cover_check(const q3c_face_poly *qp, q3c_coord_t Xc, q3c_coord_t Yc, q3c_coord_t size)
 {
-    /* Expand each side by 1e-14 in face coordinates so roundoff near a
-     * touch favours a partial cell over incorrectly dropping a match. */
+    /* Expand the square by 1e-14 on each side so roundoff near a
+     * boundary favours further testing over dropping a possible match. */
     const q3c_coord_t h = size / 2 + 1e-14;
     int i;
 
     for (i = 0; i < qp->n; i++)
     {
-        const q3c_coord_t x = qp->x[i] - xc, y = qp->y[i] - yc;
-        const q3c_coord_t dx = qp->ax[i], dy = qp->ay[i];
+        const q3c_coord_t X = qp->x[i] - Xc, Y = qp->y[i] - Yc;
+        const q3c_coord_t dX = qp->ax[i], dY = qp->ay[i];
 
-        /* With the cell centred at (0,0), each axis spans [-h,h]. If
-         * both endpoints lie beyond the same side, the segment misses. */
-        if ((x < -h && x + dx < -h) || (x > h && x + dx > h) ||
-            (y < -h && y + dy < -h) || (y > h && y + dy > h))
+        /* After subtracting the centre, the square spans [-h,h] on
+         * each axis. If both vertices are left of -h, the entire edge
+         * is left of the square. The same test applies to the other sides. */
+        if ((X < -h && X + dX < -h) || (X > h && X + dX > h) ||
+            (Y < -h && Y + dY < -h) || (Y > h && Y + dY > h))
             continue;
-        /* The segment now overlaps the cell on both coordinate axes.
-         * The last possible separating axis is perpendicular to the edge.
-         * On (dy,-dx) the whole edge projects to x*dy-y*dx and the cell
-         * spans [-h*(|dx|+|dy|), h*(|dx|+|dy|)]. */
-        if (q3c_fabs(x * dy - y * dx) <= h * (q3c_fabs(dx) + q3c_fabs(dy)))
+        /* The edge now overlaps the square in both X and Y. It can still
+         * miss a corner. Project onto the perpendicular (dY,-dX) to check.
+         * The edge projects to X*dY-Y*dX and the square spans the interval
+         * from -h*(|dX|+|dY|) to h*(|dX|+|dY|). */
+        if (q3c_fabs(X * dY - Y * dX) <= h * (q3c_fabs(dX) + q3c_fabs(dY)))
             return Q3C_PARTIAL;
     }
-    return q3c_check_point_in_poly(qp, xc, yc) ? Q3C_COVER : Q3C_DISJUNCT;
+    return q3c_check_point_in_poly(qp, Xc, Yc) ? Q3C_COVER : Q3C_DISJUNCT;
 }
 
 /* Only the piece on the point's own face can contain it. */

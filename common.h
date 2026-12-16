@@ -247,7 +247,8 @@ typedef struct
 #define Q3C_MAX_N_FACE_VERTEX (6 * Q3C_MAX_N_POLY_VERTEX)
 
 /* The part of a polygon on one face. n == 0 means the face is empty.
- * (x,y) are projected vertices and (ax,ay) are steps to the next vertex. */
+ * x[i], y[i] store the face coordinates X, Y of vertex i.
+ * ax[i], ay[i] store the differences dX, dY to the next vertex. */
 typedef struct
 {
     int n;
@@ -335,10 +336,10 @@ int q3c_check_sphere_point_in_poly(struct q3c_prm *hprm, const q3c_prepared_poly
 
 void q3c_to_face_frame(char face_num, const q3c_coord_t v[3], q3c_coord_t t[3]);
 
-int q3c_poly_cover_check(const q3c_face_poly *qp, q3c_coord_t xc, q3c_coord_t yc, q3c_coord_t size);
+int q3c_poly_cover_check(const q3c_face_poly *qp, q3c_coord_t Xc, q3c_coord_t Yc, q3c_coord_t size);
 
-void q3c_get_minmax_poly(const q3c_face_poly *qp, q3c_coord_t *xmin, q3c_coord_t *xmax,
-                         q3c_coord_t *ymin, q3c_coord_t *ymax);
+void q3c_get_minmax_poly(const q3c_face_poly *qp, q3c_coord_t *Xmin, q3c_coord_t *Xmax,
+                         q3c_coord_t *Ymin, q3c_coord_t *Ymax);
 
 char q3c_get_region_facenum(q3c_region region, const void *data);
 

@@ -1025,8 +1025,9 @@ static void convert_pgpoly2poly(POLYGON *input, q3c_poly *poly)
     }
 }
 
-/* An empty cache has n == 0. Compare counts first so we only read
- * coordinates that were filled in for the cached polygon. */
+/* Every valid polygon has at least three vertices. On allocation we only
+ * initialise the cached count to zero. Comparing counts first ensures we
+ * never read uninitialised coordinates or need to clear the face arrays. */
 static bool same_poly(const q3c_poly *a, const q3c_poly *b)
 {
     int i;
@@ -1060,44 +1061,51 @@ static void prepare_poly_or_error(const q3c_poly *poly, q3c_prepared_poly *prepa
         elog(ERROR, "The polygon is too large. Polygons must lie within an open hemisphere");
 }
 
-/* Each range endpoint has its own SQL call site. Keep the last set of
- * ranges in this backend so the other endpoints can copy it, regardless
- * of which endpoint runs first. Each site keeps its own copy in fn_extra
- * so queries using several polygons can reuse all of them across rows. */
+/* The SQL query calls q3c_poly_query_it separately for the lower and
+ * upper bounds of each ipix range. There are two places to look for them.
+ *
+ * 1. Each occurrence in the SQL expression has its own local_cache in
+ *    fn_extra. It can reuse its ranges on the next row even if another
+ *    occurrence has queried a different polygon in the meantime.
+ * 2. All occurrences in this PostgreSQL process share last_computed.
+ *    The first call for a polygon computes all its ranges. Calls asking
+ *    for other bounds of the same polygon can copy them into local_cache.
+ */
 static Datum poly_query_it(FunctionCallInfo fcinfo, const q3c_poly *poly)
 {
     extern struct q3c_prm hprm;
-    static poly_range_cache last;
-    poly_range_cache *cache = fcinfo->flinfo->fn_extra;
+    static poly_range_cache last_computed;
+    poly_range_cache *local_cache = fcinfo->flinfo->fn_extra;
     int iteration = PG_GETARG_INT32(1);
     int full_flag = PG_GETARG_INT32(2);
 
     q3c_check_full_flag("q3c_poly_query_it", full_flag);
     q3c_check_iteration("q3c_poly_query_it", iteration, full_flag ? 2 * Q3C_NFULLS : 2 * Q3C_NPARTIALS);
 
-    if (cache == NULL)
+    if (local_cache == NULL)
     {
-        cache = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(*cache));
-        cache->poly.n = 0;
-        fcinfo->flinfo->fn_extra = cache;
+        local_cache = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(*local_cache));
+        local_cache->poly.n = 0;
+        fcinfo->flinfo->fn_extra = local_cache;
     }
 
-    if (!same_poly(poly, &cache->poly))
+    if (!same_poly(poly, &local_cache->poly))
     {
-        if (!same_poly(poly, &last.poly))
+        if (!same_poly(poly, &last_computed.poly))
         {
             q3c_prepared_poly prepared;
 
             prepare_poly_or_error(poly, &prepared);
-            last.poly.n = 0;
-            if (q3c_poly_query(&hprm, &prepared, last.fulls, last.partials))
+            /* Invalidate the old ranges before overwriting them. */
+            last_computed.poly.n = 0;
+            if (q3c_poly_query(&hprm, &prepared, last_computed.fulls, last_computed.partials))
                 elog(ERROR, "q3c_poly_query_it: too many ipix ranges. This is a bug in q3c, please report it");
-            last.poly = *poly;
+            last_computed.poly = *poly;
         }
-        *cache = last;
+        *local_cache = last_computed;
     }
 
-    PG_RETURN_INT64(full_flag ? cache->fulls[iteration] : cache->partials[iteration]);
+    PG_RETURN_INT64(full_flag ? local_cache->fulls[iteration] : local_cache->partials[iteration]);
 }
 
 PG_FUNCTION_INFO_V1(pgq3c_poly_query_it);
