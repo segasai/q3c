@@ -55,10 +55,14 @@ static int q3c_check_point_in_poly(const q3c_face_poly *qp, q3c_coord_t X0, q3c_
     int result = !Q3C_DISJUNCT;
     for (i = 0; i < n; i++)
     {
-        if (((Y0 <= Y[i]) == (Y0 > Y[(i + 1) % n])) && ((X0 - X[i]) < (Y0 - Y[i]) * dX[i] / dY[i]))
-        {
+        int j = (i + 1) % n;
+
+        /* Skip edges that do not cross Y0, including horizontal edges. */
+        if ((Y[i] >= Y0) == (Y[j] >= Y0))
+            continue;
+
+        if (X0 - X[i] < (Y0 - Y[i]) / dY[i] * dX[i])
             result = !result;
-        }
     }
     return !result;
 }
