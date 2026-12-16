@@ -22,366 +22,314 @@
 
 #include "common.h"
 
-void q3c_prepare_poly(q3c_poly *qp)
+/* For each projected vertex i, store dX[i] = X[i+1] - X[i] and
+ * dY[i] = Y[i+1] - Y[i]. The last edge goes back to vertex zero. */
+static void prepare_poly_edges(q3c_face_poly *qp)
 {
-    /* Compute the sides of the polygon for a given projection */
     int n = qp->n - 1;
     int i;
-    q3c_coord_t *ax = qp->ax;
-    q3c_coord_t *ay = qp->ay;
-    q3c_coord_t *x = qp->x;
-    q3c_coord_t *y = qp->y;
+    q3c_coord_t *dX = qp->ax;
+    q3c_coord_t *dY = qp->ay;
+    q3c_coord_t *X = qp->x;
+    q3c_coord_t *Y = qp->y;
 
     for (i = 0; i < n; i++)
     {
-        ax[i] = x[i + 1] - x[i];
-        ay[i] = y[i + 1] - y[i];
+        dX[i] = X[i + 1] - X[i];
+        dY[i] = Y[i + 1] - Y[i];
     }
-    ax[i] = x[0] - x[i];
-    ay[i] = y[0] - y[i];
+    dX[i] = X[0] - X[i];
+    dY[i] = Y[0] - Y[i];
 }
 
-int q3c_check_point_in_poly(q3c_poly *qp, q3c_coord_t x0, q3c_coord_t y0)
-/* Implementation of the crossing algorithm */
+/* A ray from (X0,Y0) towards increasing X crosses an odd number of edges
+ * for an interior point. Count only one endpoint of each edge in Y so
+ * that a crossing at a shared vertex is counted once. */
+static int q3c_check_point_in_poly(const q3c_face_poly *qp, q3c_coord_t X0, q3c_coord_t Y0)
 {
     int i, n = qp->n;
-    q3c_coord_t *y = qp->y;
-    q3c_coord_t *x = qp->x;
-    q3c_coord_t *ax = qp->ax;
-    q3c_coord_t *ay = qp->ay;
+    const q3c_coord_t *Y = qp->y;
+    const q3c_coord_t *X = qp->x;
+    const q3c_coord_t *dX = qp->ax;
+    const q3c_coord_t *dY = qp->ay;
     int result = !Q3C_DISJUNCT;
     for (i = 0; i < n; i++)
     {
-        if (((y0 <= y[i]) == (y0 > y[(i + 1) % n])) && ((x0 - x[i]) < (y0 - y[i]) * ax[i] / ay[i]))
-        {
+        int j = (i + 1) % n;
+
+        /* Skip edges that do not cross Y0, including horizontal edges. */
+        if ((Y[i] >= Y0) == (Y[j] >= Y0))
+            continue;
+
+        if (X0 - X[i] < (Y0 - Y[i]) / dY[i] * dX[i])
             result = !result;
-        }
     }
     return !result;
 }
 
-void q3c_get_minmax_poly(q3c_poly *qp, q3c_coord_t *xmin, q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax)
+void q3c_get_minmax_poly(const q3c_face_poly *qp, q3c_coord_t *Xmin, q3c_coord_t *Xmax,
+                         q3c_coord_t *Ymin, q3c_coord_t *Ymax)
 {
     /* Compute the bounding box of the polygon in the current face */
     int i;
     const int n = qp->n;
-    q3c_coord_t *x = qp->x, *y = qp->y, t;
-    q3c_coord_t xmi, xma, ymi, yma;
+    const q3c_coord_t *X = qp->x, *Y = qp->y;
+    q3c_coord_t t;
+    q3c_coord_t minX, maxX, minY, maxY;
 
-    xmi = x[0];
-    xma = x[0];
-    ymi = y[0];
-    yma = y[0];
+    minX = X[0];
+    maxX = X[0];
+    minY = Y[0];
+    maxY = Y[0];
 
     for (i = 1; i < n; i++)
     {
-        t = x[i];
-        if (t > xma)
+        t = X[i];
+        if (t > maxX)
         {
-            xma = t;
+            maxX = t;
         }
-        else if (t < xmi)
+        else if (t < minX)
         {
-            xmi = t;
+            minX = t;
         }
 
-        t = y[i];
+        t = Y[i];
 
-        if (t > yma)
+        if (t > maxY)
         {
-            yma = t;
+            maxY = t;
         }
-        else if (t < ymi)
+        else if (t < minY)
         {
-            ymi = t;
+            minY = t;
         }
     }
 
-    *xmin = xmi;
-    *xmax = xma;
-    *ymin = ymi;
-    *ymax = yma;
+    *Xmin = minX;
+    *Xmax = maxX;
+    *Ymin = minY;
+    *Ymax = maxY;
 }
 
-char q3c_get_facenum_poly(q3c_poly *qp)
+/* The array in[] holds n ordered 3D vertices. Use Sutherland-Hodgman
+ * clipping against one plane, keeping the side where
+ *     d(p) = dot(normal, p) + offset >= 0.
+ * Here normal is perpendicular to the cutting plane. For example, with
+ * zero offset, (1,-1,0) keeps x >= y. This is just one of the four
+ * conditions for the +x face. Its face normal is (1,0,0).
+ *
+ * Visit every edge a -> b, including the last vertex back to the first.
+ * Keep a if it is inside or on the plane. If the endpoints are strictly
+ * on opposite sides, also insert the crossing. Along a + u*(b-a), d
+ * varies linearly from da to db, so the crossing is at u = da/(da-db).
+ * A vertex on the plane is already kept and needs no extra crossing.
+ *
+ * Write vertices in order to out[] and return their count (zero if empty).
+ * A cut can add vertices, so writing into in[] could overwrite unread
+ * input. For successive cuts the caller swaps the roles of two arrays,
+ * using the output of each cut as the next input. */
+static int clip_plane(int n, const q3c_coord_t in[][3], q3c_coord_t out[][3], const q3c_coord_t normal[3],
+                      q3c_coord_t offset)
 {
-    return q3c_get_facenum(qp->ra[0], qp->dec[0]);
-}
-
-/* Gnomonic projection of the polygon vertices on face face_num, giving the
- * face coordinates X, Y (COORDINATES.md section 3). *large_flag is set
- * if a vertex is (nearly) 90 degrees or more away from the face centre.
- */
-void q3c_project_poly(q3c_poly *qp, char face_num, char *large_flag)
-{
-    q3c_coord_t ra1, cos_ra1, tan_dec, inv_tan_dec, X, Y;
-    q3c_coord_t *ra = qp->ra, *dec = qp->dec;
-    q3c_coord_t *x = qp->x, *y = qp->y;
-    /* face 5 is face 0 mirrored by z -> -z with X flipped */
-    const q3c_coord_t pole_sign = (face_num == 0) ? 1 : -1;
-    int i, n = qp->n;
+    int i, j, count = 0;
 
     for (i = 0; i < n; i++)
     {
-        if ((face_num > 0) && (face_num < 5))
+        const q3c_coord_t *a = in[i], *b = in[(i + 1) % n];
+        const q3c_coord_t da = normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2] + offset;
+        const q3c_coord_t db = normal[0] * b[0] + normal[1] * b[1] + normal[2] * b[2] + offset;
+
+        if (da >= 0)
         {
-            ra1 = Q3C_DEGRA * (ra[i] - 90 * (q3c_coord_t)(face_num - 1));
-            cos_ra1 = q3c_cos(ra1);
-            if (cos_ra1 < Q3C_MINDISCR)
-            {
-                *large_flag = 1;
-            }
-            x[i] = q3c_tan(ra1);
-            y[i] = q3c_tan(Q3C_DEGRA * dec[i]) / cos_ra1;
+            for (j = 0; j < 3; j++)
+                out[count][j] = a[j];
+            count++;
+        }
+        if ((da > 0 && db < 0) || (da < 0 && db > 0))
+        {
+            for (j = 0; j < 3; j++)
+                out[count][j] = (da * b[j] - db * a[j]) / (da - db);
+            count++;
+        }
+    }
+    return count;
+}
+
+/* Return 1 if some direction h is less than 90 degrees from every vertex,
+ * i.e. h . v[i] > 0 for all i. Try the first vertex as h for a quick
+ * success on small polygons. A failed guess, even the average direction,
+ * cannot rule out other centres.
+ *
+ * The input vertices v[] stay fixed. We clip a second polygon whose
+ * interior and boundary represent all possible hemisphere centres still
+ * under consideration on one cube face. Initially it is the whole square
+ * -1 <= X,Y <= 1, since every direction on that face can be written as
+ * h = (1,X,Y) up to a positive scale factor.
+ *
+ * Each input vertex (a,b,c) in this frame requires a + b*X + c*Y >= eps.
+ * For example, (0,1,0) keeps X >= eps, then (0,0,1) keeps Y >= eps
+ * within that remaining region. After the last cut every point left
+ * satisfies all vertices. If the polygon becomes empty, try the next
+ * face. The six faces cover all possible directions of h.
+ *
+ * The small positive margin rejects antipodal pairs despite roundoff.
+ * Each cut adds at most one vertex to the convex region of candidates. */
+static int in_hemisphere(int n, const q3c_coord_t v[][3])
+{
+    const q3c_coord_t eps = 1e-14;
+    int i, f;
+    for (i = 0; i < n; i++)
+        if (v[0][0] * v[i][0] + v[0][1] * v[i][1] + v[0][2] * v[i][2] <= eps)
+            break;
+    if (i == n)
+        return 1;
+
+    for (f = 0; f < 6; f++)
+    {
+        q3c_coord_t buf[2][2 * (Q3C_MAX_N_POLY_VERTEX + 4)][3] = {{{1, -1, -1}, {1, 1, -1}, {1, 1, 1}, {1, -1, 1}}};
+        int count = 4;
+
+        for (i = 0; i < n && count; i++)
+        {
+            q3c_coord_t normal[3];
+            q3c_to_face_frame(f, v[i], normal);
+            count = clip_plane(count, buf[i % 2], buf[1 - i % 2], normal, -eps);
+            /* Guard the next cut even if rounding destroys convexity. */
+            if (count > Q3C_MAX_N_POLY_VERTEX + 4)
+                return 0;
+        }
+        if (count)
+            return 1;
+    }
+    return 0;
+}
+
+/* Convert the input RA/Dec vertices to 3D directions and check that they
+ * fit in an open hemisphere. Return 1 if this fails. Otherwise clip the
+ * polygon to each face, project the resulting vertices and store them
+ * with their edge vectors in prepared. Return 0 on success.
+ *
+ * On the +x face, x is the largest component in magnitude and is positive.
+ * Thus x >= |y| and x >= |z|. We apply four cuts, keeping points where
+ * x+y, x-y, x+z and x-z are each nonnegative. Only then do we divide by x
+ * to get the face coordinates (y/x, z/x). For the other faces,
+ * q3c_to_face_frame permutes and flips axes so the same four cuts work.
+ *
+ * The straight segment joining two 3D vertices lies in the plane through
+ * those vertices and the origin. Seen from the origin it traces the
+ * shorter great circle arc, so linear interpolation gives the direction
+ * where that arc crosses a face edge. */
+int q3c_prepare_poly(const q3c_poly *poly, q3c_prepared_poly *prepared)
+{
+    /* Move the cuts just outside the face to protect points on seams.
+     * Near a hemisphere x can be tiny, so the relative margin alone can
+     * fall below the absolute error of interpolating unit-scale inputs.
+     * Keep 2*pad below the hemisphere margin since any survivor with
+     * x <= 0 would have |x|+|y|+|z| <= 2*pad. */
+    const q3c_coord_t lim = 1 + 1e-12;
+    const q3c_coord_t pad = 2e-15;
+    const q3c_coord_t normals[4][3] = {{lim, 1, 0}, {lim, -1, 0}, {lim, 0, 1}, {lim, 0, -1}};
+    const int n = poly->n;
+    const q3c_coord_t *ra = poly->ra, *dec = poly->dec;
+    q3c_coord_t v[Q3C_MAX_N_POLY_VERTEX][3], buf[2][Q3C_MAX_N_FACE_VERTEX][3], sa, ca, sd, cd;
+    int i, k, f, nin;
+
+    for (i = 0; i < n; i++)
+    {
+        q3c_sincos(ra[i] * Q3C_DEGRA, sa, ca);
+        /* Dividing the Cartesian vector by cos(dec) gives the same
+         * direction with z = tan(dec). This matches q3c_ang2XY on
+         * equatorial faces. Near the 45 degree face boundary the rounding
+         * difference between tan(dec) and sin(dec)/cos(dec) can change
+         * which side of a polygon edge a point falls on. Near the poles
+         * keep the original vector to avoid large tangents. */
+        if (q3c_fabs(dec[i]) <= 45)
+        {
+            cd = 1;
+            sd = q3c_tan(dec[i] * Q3C_DEGRA);
         }
         else
         {
-            tan_dec = pole_sign * q3c_tan(Q3C_DEGRA * dec[i]);
-            if (tan_dec < Q3C_MINDISCR)
-            {
-                *large_flag = 1;
-            }
-            inv_tan_dec = 1 / tan_dec;
-            q3c_sincos(Q3C_DEGRA * ra[i], X, Y);
-            x[i] = X * inv_tan_dec;
-            y[i] = Y * (-pole_sign * inv_tan_dec);
+            q3c_sincos(dec[i] * Q3C_DEGRA, sd, cd);
         }
+        v[i][0] = cd * ca;
+        v[i][1] = cd * sa;
+        v[i][2] = sd;
     }
+    if (!in_hemisphere(n, v))
+        return 1;
+
+    for (f = 0; f < 6; f++)
+    {
+        q3c_face_poly *face = &prepared->faces[f];
+        for (i = 0; i < n; i++)
+            q3c_to_face_frame(f, v[i], buf[0][i]);
+
+        /* Cut k reads buf[k % 2] and writes the remaining vertices to
+         * the other array. The four cuts go 0 -> 1 -> 0 -> 1 -> 0,
+         * so any vertices left to project are in buf[0]. */
+        nin = n;
+        for (k = 0; k < 4 && nin; k++)
+            nin = clip_plane(nin, buf[k % 2], buf[1 - k % 2], normals[k], pad);
+
+        face->n = nin >= 3 ? nin : 0;
+        if (!face->n)
+            continue;
+        for (i = 0; i < face->n; i++)
+        {
+            face->x[i] = buf[0][i][1] / buf[0][i][0];
+            face->y[i] = buf[0][i][2] / buf[0][i][0];
+        }
+        prepare_poly_edges(face);
+    }
+    return 0;
 }
 
-static char q3c_poly_intersection_check(q3c_poly *qp, q3c_coord_t xl, q3c_coord_t xr, q3c_coord_t yb, q3c_coord_t yt,
-                                        q3c_coord_t cur_size)
+/* Test the square centred at (Xc,Yc) with side length size in face
+ * coordinates. Return Q3C_PARTIAL if a polygon edge touches, crosses or
+ * lies inside the square. Otherwise the centre tells us whether the
+ * whole square is inside (Q3C_COVER) or outside (Q3C_DISJUNCT). */
+int q3c_poly_cover_check(const q3c_face_poly *qp, q3c_coord_t Xc, q3c_coord_t Yc, q3c_coord_t size)
 {
-    int i, n = qp->n;
-    q3c_coord_t *ax = qp->ax;
-    q3c_coord_t *ay = qp->ay;
-    q3c_coord_t *x = qp->x;
-    q3c_coord_t *y = qp->y;
-    q3c_coord_t txl, txr, tyb, tyt, axi, ayi, xi, yi, tmp, tmp1;
-    char ret = 0;
-    for (i = 0; i < n; i++)
+    /* Expand the square by 1e-14 on each side so roundoff near a
+     * boundary favours further testing over dropping a possible match. */
+    const q3c_coord_t h = size / 2 + 1e-14;
+    int i;
+
+    for (i = 0; i < qp->n; i++)
     {
-        xi = x[i];
-        yi = y[i];
-        axi = ax[i];
-        ayi = ay[i];
-        txl = xl - xi;
-        txr = xr - xi;
-        tyb = yb - yi;
-        tyt = yt - yi;
+        const q3c_coord_t X = qp->x[i] - Xc, Y = qp->y[i] - Yc;
+        const q3c_coord_t dX = qp->ax[i], dY = qp->ay[i];
 
-        tmp = tyb / ayi;
-        tmp1 = axi * tmp - txl;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-
-        tmp = tyt / ayi;
-        tmp1 = axi * tmp - txl;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-
-        tmp = txl / axi;
-        tmp1 = ayi * tmp - tyb;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-
-        tmp = txr / axi;
-        tmp1 = ayi * tmp - tyb;
-        if ((tmp >= 0) && (tmp <= 1) && (tmp1 >= 0) && (tmp1 <= cur_size))
-        {
-            ret = 1;
-            break;
-        }
-    }
-
-    return ret;
-}
-
-/* Four corners inside => Q3C_COVER: a concave notch can cut into such a square, so fulls need the q3c_in_poly() recheck */
-int q3c_poly_cover_check(q3c_poly *qp, q3c_coord_t xc_cur, q3c_coord_t yc_cur, q3c_coord_t cur_size)
-{
-    q3c_coord_t xl_cur, xr_cur, yb_cur, yt_cur;
-    int val;
-
-    /* Checking the intersection of ellipse and box
-     * The box parameters are set by variables xc_cur, yc_cur and cur_size
-     */
-    xl_cur = xc_cur - cur_size / 2; /* left   */
-    xr_cur = xc_cur + cur_size / 2; /* right  */
-    yb_cur = yc_cur - cur_size / 2; /* bottom */
-    yt_cur = yc_cur + cur_size / 2; /* top    */
-
-    /* Undef labels -- the labels when the current computed values dont allow
-     * to make the final decision about the intersection
-     */
-
-    val = q3c_check_point_in_poly(qp, xl_cur, yb_cur);
-    if (val != Q3C_DISJUNCT)
-    {
-        goto PARTUNDEF_CHECK01;
-    }
-
-    val = q3c_check_point_in_poly(qp, xr_cur, yb_cur);
-    if (val != Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    val = q3c_check_point_in_poly(qp, xr_cur, yt_cur);
-    if (val != Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    val = q3c_check_point_in_poly(qp, xl_cur, yt_cur);
-
-    if (val != Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-    else
-    {
-        if (q3c_poly_intersection_check(qp, xl_cur, xr_cur, yb_cur, yt_cur, cur_size) ||
-            ((qp->x[0] > xl_cur) && (qp->x[0] < xr_cur) && (qp->y[0] > yb_cur) && (qp->y[0] < yt_cur)))
-        {
+        /* After subtracting the centre, the square spans [-h,h] on
+         * each axis. If both vertices are left of -h, the entire edge
+         * is left of the square. The same test applies to the other sides. */
+        if ((X < -h && X + dX < -h) || (X > h && X + dX > h) ||
+            (Y < -h && Y + dY < -h) || (Y > h && Y + dY > h))
+            continue;
+        /* The edge now overlaps the square in both X and Y. It can still
+         * miss a corner. Project onto the perpendicular (dY,-dX) to check.
+         * The edge projects to X*dY-Y*dX and the square spans the interval
+         * from -h*(|dX|+|dY|) to h*(|dX|+|dY|). */
+        if (q3c_fabs(X * dY - Y * dX) <= h * (q3c_fabs(dX) + q3c_fabs(dY)))
             return Q3C_PARTIAL;
-        }
-        else
-        {
-            return Q3C_DISJUNCT;
-        }
     }
-
-PARTUNDEF_CHECK01:
-    val = q3c_check_point_in_poly(qp, xr_cur, yb_cur);
-    if (val == Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    // PARTUNDEF_CHECK11:
-    val = q3c_check_point_in_poly(qp, xr_cur, yt_cur);
-    if (val == Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-
-    // PARTUNDEF_CHECK10:
-    val = q3c_check_point_in_poly(qp, xl_cur, yt_cur);
-    if (val == Q3C_DISJUNCT)
-    {
-        return Q3C_PARTIAL;
-    }
-    else
-    {
-        return Q3C_COVER;
-    }
+    return q3c_check_point_in_poly(qp, Xc, Yc) ? Q3C_COVER : Q3C_DISJUNCT;
 }
 
-int q3c_check_sphere_point_in_poly(struct q3c_prm *hprm, int n, q3c_coord_t in_ra[], q3c_coord_t in_dec[],
-                                   q3c_coord_t ra0, q3c_coord_t dec0, char *too_large, int invocation,
-                                   q3c_coord_t (*xpj)[Q3C_MAX_N_POLY_VERTEX], q3c_coord_t (*ypj)[Q3C_MAX_N_POLY_VERTEX],
-                                   q3c_coord_t (*axpj)[Q3C_MAX_N_POLY_VERTEX],
-                                   q3c_coord_t (*aypj)[Q3C_MAX_N_POLY_VERTEX], char *faces, char *multi_flag)
+/* Only the piece on the point's own face can contain it. */
+int q3c_check_sphere_point_in_poly(struct q3c_prm *hprm, const q3c_prepared_poly *prepared,
+                                   q3c_coord_t ra, q3c_coord_t dec)
 {
-    q3c_coord_t xmin, xmax, ymin, ymax;
+    q3c_coord_t X, Y;
     q3c_ipix_t ipix;
-    q3c_coord_t points[8]; /* up to 4 (x,y) probe points from q3c_multi_face_check() */
-    char face_num, face_num0, cur_face_num, large_flag = 0;
-    q3c_coord_t x0, y0;
+    char face_num;
+    const q3c_face_poly *face;
 
-    int face_count = -1, i;
-
-    q3c_poly qp;
-
-    q3c_ang2ipix_xy(hprm, ra0, dec0, &cur_face_num, &ipix, &x0, &y0);
-
-    qp.ra = in_ra;
-    qp.dec = in_dec;
-    qp.n = n;
-
-    if (invocation == 0)
-    {
-        face_num = q3c_get_facenum_poly(&qp);
-        faces[0] = face_num;
-
-        qp.x = xpj[0];
-        qp.y = ypj[0];
-        qp.ax = axpj[0];
-        qp.ay = aypj[0];
-
-        q3c_project_poly(&qp, face_num, &large_flag);
-        if (large_flag)
-        {
-            *too_large = 1;
-        }
-        q3c_prepare_poly(&qp);
-
-        q3c_get_minmax_poly(&qp, &xmin, &xmax, &ymin, &ymax);
-
-        /* Now I determine whether the poly
-         * intersect other faces or not, and if yes, I setup the array "points" to the
-         * multi_face loop.
-         */
-
-        q3c_multi_face_check(&xmin, &ymin, &xmax, &ymax, points, multi_flag);
-
-        face_num0 = face_num;
-
-        for (face_count = 0; face_count <= *multi_flag; face_count++)
-        {
-            /* This the beginning of the mega-loop over multiple faces */
-
-            if (face_count > 0)
-            /* This "if" works when we pass through the secondary faces */
-            {
-                face_num = q3c_xy2facenum(points[2 * face_count - 2], points[2 * face_count - 1], face_num0);
-
-                faces[face_count] = face_num;
-
-                qp.x = xpj[face_count];
-                qp.y = ypj[face_count];
-                qp.ax = axpj[face_count];
-                qp.ay = aypj[face_count];
-
-                q3c_project_poly(&qp, faces[face_count], &large_flag);
-                if (large_flag)
-                {
-                    *too_large = 1;
-                }
-
-                q3c_prepare_poly(&qp);
-            }
-        }
-    }
-
-    for (i = 0; i <= *multi_flag; i++)
-    {
-        if (faces[i] == cur_face_num)
-        {
-            face_count = i;
-            break;
-        }
-    }
-
-    if (i == (*multi_flag + 1))
-    {
-        return 0;
-    }
-
-    qp.x = xpj[face_count];
-    qp.y = ypj[face_count];
-    qp.ax = axpj[face_count];
-    qp.ay = aypj[face_count];
-
-    return q3c_check_point_in_poly(&qp, x0, y0);
+    q3c_ang2ipix_xy(hprm, ra, dec, &face_num, &ipix, &X, &Y);
+    face = &prepared->faces[(int)face_num];
+    if (!face->n)
+        return Q3C_DISJUNCT;
+    return q3c_check_point_in_poly(face, X, Y);
 }

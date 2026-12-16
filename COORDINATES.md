@@ -153,10 +153,10 @@ correction (unlike the COBE quad-cube); the pixel grid is uniform in X, Y.
 
     v = (n_f + X u_f + Y w_f) / sqrt(1 + X² + Y²)
 
-**Face coordinates in the code.** All the code (`q3c_ang2ipix_xy` output,
-`q3c_project_poly`, `q3c_xy2facenum`, the query boxes and conics) uses X, Y
-in [-1, 1]; the face is the square [-1, 1]². The forward and inverse maps above
-are `q3c_ang2XY` and `q3c_XY2ang`.
+**Face boundaries.** Each face occupies the square [-1, 1]². A polygon
+crossing a face boundary has a separate set of (X, Y) coordinates on each
+face. Its great circle edges are straight in each projection. For numerical
+safety the projected pieces can extend slightly beyond the square.
 
 ## 4. (X, Y) <-> integer cell coordinates (xi, yi)
 
@@ -246,13 +246,11 @@ the change had the same property.
 
 ## Where the conventions are hard-coded today
 
-Each of these has its own equatorial / face 0 / face 5 branches:
+In `q3cube.c`, `q3c_select_face` chooses the face for `q3c_ang2XY` and
+`q3c_get_facenum`. The forward and inverse maps in section 3 are
+`q3c_ang2XY` and `q3c_XY2ang`.
 
-* `q3cube.c`: `q3c_select_face` (used by `q3c_ang2XY` and `q3c_get_facenum`),
-  `q3c_ang2XY` and `q3c_XY2ang`.
-* `q3c_poly.c`: `q3c_project_poly`.
-
-Circles, ellipses and polygons share `q3c_xy2facenum` for finding neighbouring
+Circles and ellipses use `q3c_xy2facenum` for finding neighbouring
 faces. Each probe from `q3c_multi_face_check` has exactly one of |X|, |Y| greater
 than 1. Its sign and axis select the neighbour directly from the edges in
 section 2. This avoids rounding a probe back onto the edge when converting
