@@ -195,8 +195,6 @@ Datum pgq3c_seljoin(PG_FUNCTION_ARGS)
     PG_RETURN_FLOAT8(ratio);
 }
 
-static int convert_pgarray2poly(ArrayType *poly_arr, q3c_coord_t *in_ra, q3c_coord_t *in_dec, int *nvert);
-
 /* NaN/Inf policy: a non-finite coordinate on the data side of a query makes
  * q3c_ang2ipix() return NULL, so that row never matches; a non-finite centre
  * or radius on the query side (e.g. a NaN row in the left table of q3c_join())
@@ -950,12 +948,12 @@ static q3c_coord_t read_from_array(char **p, uint8 **bitmap, int *bitmask, bool 
     }
     return val;
 }
-/* Convert the PG array in two c arrays of ra,dec */
-static int convert_pgarray2poly(ArrayType *poly_arr, q3c_coord_t *in_ra, q3c_coord_t *in_dec, int *nvert)
+
+/* Both SQL input types produce the same ordered list of RA/Dec pairs. */
+static void convert_pgarray2poly(ArrayType *poly_arr, q3c_poly *poly)
 {
     int poly_nitems = ArrayGetNItems(ARR_NDIM(poly_arr), ARR_DIMS(poly_arr));
     Oid element_type = FLOAT8OID;
-    int identical = 1;
     int16 typlen;
     bool typbyval;
     char typalign;
@@ -983,14 +981,12 @@ static int convert_pgarray2poly(ArrayType *poly_arr, q3c_coord_t *in_ra, q3c_coo
         elog(ERROR, "Polygons with more than 100 vertices are not supported");
     }
     p = ARR_DATA_PTR(poly_arr);
-    poly_nitems /= 2;
-    identical = (*nvert == poly_nitems);
-    *nvert = poly_nitems;
+    poly->n = poly_nitems / 2;
 
     bitmap = ARR_NULLBITMAP(poly_arr);
     bitmask = 1;
 
-    for (i = 0; i < poly_nitems; i++)
+    for (i = 0; i < poly->n; i++)
     {
         ra_cur = read_from_array(&p, &bitmap, &bitmask, typbyval, typalign, typlen);
         dec_cur = read_from_array(&p, &bitmap, &bitmask, typbyval, typalign, typlen);
@@ -999,218 +995,127 @@ static int convert_pgarray2poly(ArrayType *poly_arr, q3c_coord_t *in_ra, q3c_coo
             elog(ERROR, "The polygon vertices are infinites or NaNs");
         }
 
-        if ((in_ra[i] != ra_cur) || (in_dec[i] != dec_cur))
-        {
-            identical = 0;
-        }
-        in_ra[i] = ra_cur;
-        in_dec[i] = dec_cur;
+        poly->ra[i] = ra_cur;
+        poly->dec[i] = dec_cur;
     }
-    return identical;
 }
 
-/* Convert Postgresql polygon in two c arrays */
-static int convert_pgpoly2poly(POLYGON *poly, q3c_coord_t *ra, q3c_coord_t *dec, int *n)
+static void convert_pgpoly2poly(POLYGON *input, q3c_poly *poly)
 {
-    int i, npts = poly->npts;
-    q3c_coord_t newx, newy;
-    int identical = (*n == npts);
+    int i;
 
-    *n = npts;
-    if (npts < 3)
+    if (input->npts < 3)
     {
         elog(ERROR, "Invalid polygon! The polygon must have more than two vertices");
     }
-    else if (npts > Q3C_MAX_N_POLY_VERTEX)
+    else if (input->npts > Q3C_MAX_N_POLY_VERTEX)
     {
         elog(ERROR, "Polygons with more than 100 vertices are not supported");
     }
 
-    for (i = 0; i < npts; i++)
+    poly->n = input->npts;
+    for (i = 0; i < poly->n; i++)
     {
-        newx = poly->p[i].x;
-        newy = poly->p[i].y;
-        if ((!isfinite(newx)) || (!isfinite(newy)))
+        poly->ra[i] = input->p[i].x;
+        poly->dec[i] = input->p[i].y;
+        if (!isfinite(poly->ra[i]) || !isfinite(poly->dec[i]))
         {
             elog(ERROR, "The polygon vertices are infinites or NaNs");
         }
-        if ((newx != ra[i]) || (newy != dec[i]))
-        {
-            identical = 0;
-        }
-        ra[i] = newx;
-        dec[i] = newy;
     }
-    return identical;
 }
 
-/* cache of the polygon queries (one per call site of q3c_poly_query_it()) */
-typedef struct q3c_poly_info_type
+/* An empty cache has n == 0. Compare counts first so we only read
+ * coordinates that were filled in for the cached polygon. */
+static bool same_poly(const q3c_poly *a, const q3c_poly *b)
 {
-    /*  !!!!!!!!!! IMPORTANT !!!!!!!!!!!!!!!
-     * Here the Q3C_NPARTIALS and Q3C_NFULLS is the number of pairs !!! of ranges
-     * So we should have the array with the size twice bigger
-     */
-    int n;                                  /* number of vertices, part of the cache key */
-    q3c_ipix_t partials[2 * Q3C_NPARTIALS]; /* array of ipixes partially covered */
-    q3c_ipix_t fulls[2 * Q3C_NFULLS];       /* array of ipixes fully covered */
-    q3c_coord_t ra[Q3C_MAX_N_POLY_VERTEX], dec[Q3C_MAX_N_POLY_VERTEX];
-} q3c_poly_info_type;
+    int i;
 
-/* cache of q3c_in_poly(): the polygon and its pieces on the cube faces */
-typedef struct q3c_in_poly_info_type
+    if (a->n != b->n)
+        return false;
+    for (i = 0; i < a->n; i++)
+        if (a->ra[i] != b->ra[i] || a->dec[i] != b->dec[i])
+            return false;
+    return true;
+}
+
+/* The SQL predicate uses two independent caches keyed by the input polygon.
+ * q3c_poly_query_it needs only the ipix ranges after preparation.
+ * q3c_in_poly keeps the prepared faces for testing successive points. */
+typedef struct
 {
-    int ready;
-    int n; /* number of vertices, part of the cache key */
-    q3c_coord_t ra[Q3C_MAX_N_POLY_VERTEX], dec[Q3C_MAX_N_POLY_VERTEX];
-    q3c_poly_faces faces;
-} q3c_in_poly_info_type;
+    q3c_poly poly;
+    q3c_ipix_t fulls[2 * Q3C_NFULLS], partials[2 * Q3C_NPARTIALS];
+} poly_range_cache;
 
-#define Q3C_POLY_TOO_LARGE_MSG "The polygon is too large. Polygons must lie within an open hemisphere"
-
-/* Cache logic here is the following
-   when the function is called for the first time with iteration =0
-   I compute everything allocate memory and store computations in the static variable
-   and locally allocated q3c_poly_info_table
-   when the function is called for the first time and iteration  !=0
-   I allocate new memory, copy stuff from static variable into locally allocated stuff
-   On every call the polygon is compared with the cached one and the
-   ranges are recomputed only if it differs, so a per-row polygon is
-   handled correctly (at the cost of a recompute per call site).
- */
-PG_FUNCTION_INFO_V1(pgq3c_poly_query_it);
-Datum pgq3c_poly_query_it(PG_FUNCTION_ARGS)
+typedef struct
 {
-    ArrayType *poly_arr = PG_GETARG_ARRAYTYPE_P(0);
-    int iteration = PG_GETARG_INT32(1); /* iteration */
-    int full_flag = PG_GETARG_INT32(2); /* full_flag */
-    /* 1 means full, 0 means partial*/
+    q3c_poly poly;
+    q3c_prepared_poly prepared;
+} poly_point_cache;
+
+static void prepare_poly_or_error(const q3c_poly *poly, q3c_prepared_poly *prepared)
+{
+    if (q3c_prepare_poly(poly, prepared))
+        elog(ERROR, "The polygon is too large. Polygons must lie within an open hemisphere");
+}
+
+/* Each range endpoint has its own SQL call site. Keep the last set of
+ * ranges in this backend so the other endpoints can copy it, regardless
+ * of which endpoint runs first. Each site keeps its own copy in fn_extra
+ * so queries using several polygons can reuse all of them across rows. */
+static Datum poly_query_it(FunctionCallInfo fcinfo, const q3c_poly *poly)
+{
     extern struct q3c_prm hprm;
-
-    char too_large = 0;
-    q3c_poly_info_type *qpit;
-    static int good_cache;
-    int first_call;
-    int identical = 0;
-    static q3c_poly_info_type lqpit;
+    static poly_range_cache last;
+    poly_range_cache *cache = fcinfo->flinfo->fn_extra;
+    int iteration = PG_GETARG_INT32(1);
+    int full_flag = PG_GETARG_INT32(2);
 
     q3c_check_full_flag("q3c_poly_query_it", full_flag);
     q3c_check_iteration("q3c_poly_query_it", iteration, full_flag ? 2 * Q3C_NFULLS : 2 * Q3C_NPARTIALS);
 
-    if (fcinfo->flinfo->fn_extra == 0)
+    if (cache == NULL)
     {
-        // allocate memory where we are going to store converted info
-        fcinfo->flinfo->fn_extra = MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(q3c_poly_info_type));
-        first_call = 1;
-    }
-    else
-    {
-        first_call = 0;
+        cache = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(*cache));
+        cache->poly.n = 0;
+        fcinfo->flinfo->fn_extra = cache;
     }
 
-    qpit = (q3c_poly_info_type *)(fcinfo->flinfo->fn_extra);
-
-    if (first_call && iteration > 0)
+    if (!same_poly(poly, &cache->poly))
     {
-        *qpit = lqpit;
-    }
-
-    identical = convert_pgarray2poly(poly_arr, qpit->ra, qpit->dec, &(qpit->n));
-    /* We fill the arrays and check if it matches what we had before */
-
-    if (!identical || !good_cache)
-    {
-        if (q3c_poly_query(&hprm, qpit->n, qpit->ra, qpit->dec, qpit->fulls, qpit->partials, &too_large))
+        if (!same_poly(poly, &last.poly))
         {
-            elog(ERROR, "q3c_poly_query_it: too many ipix ranges. This is a bug in q3c, please report it");
+            q3c_prepared_poly prepared;
+
+            prepare_poly_or_error(poly, &prepared);
+            last.poly.n = 0;
+            if (q3c_poly_query(&hprm, &prepared, last.fulls, last.partials))
+                elog(ERROR, "q3c_poly_query_it: too many ipix ranges. This is a bug in q3c, please report it");
+            last.poly = *poly;
         }
-        if (too_large)
-        {
-            elog(ERROR, Q3C_POLY_TOO_LARGE_MSG);
-        }
-    }
-    if (first_call && iteration == 0)
-    {
-        good_cache = 0;
-        lqpit = *qpit;
-        good_cache = 1;
+        *cache = last;
     }
 
-    if (full_flag)
-    {
-        PG_RETURN_INT64(qpit->fulls[iteration]);
-    }
-    else
-    {
-        PG_RETURN_INT64(qpit->partials[iteration]);
-    }
+    PG_RETURN_INT64(full_flag ? cache->fulls[iteration] : cache->partials[iteration]);
+}
+
+PG_FUNCTION_INFO_V1(pgq3c_poly_query_it);
+Datum pgq3c_poly_query_it(PG_FUNCTION_ARGS)
+{
+    q3c_poly poly;
+
+    convert_pgarray2poly(PG_GETARG_ARRAYTYPE_P(0), &poly);
+    return poly_query_it(fcinfo, &poly);
 }
 
 PG_FUNCTION_INFO_V1(pgq3c_poly_query1_it);
 Datum pgq3c_poly_query1_it(PG_FUNCTION_ARGS)
 {
-    POLYGON *poly_arr = PG_GETARG_POLYGON_P(0);
-    int iteration = PG_GETARG_INT32(1); /* iteration */
-    int full_flag = PG_GETARG_INT32(2); /* full_flag */
-    /* 1 means full, 0 means partial*/
-    extern struct q3c_prm hprm;
-    char too_large = 0;
-    q3c_poly_info_type *qpit;
-    static int good_cache;
-    int first_call;
-    int identical = 0;
-    static q3c_poly_info_type lqpit;
+    q3c_poly poly;
 
-    q3c_check_full_flag("q3c_poly_query_it", full_flag);
-    q3c_check_iteration("q3c_poly_query_it", iteration, full_flag ? 2 * Q3C_NFULLS : 2 * Q3C_NPARTIALS);
-
-    if (fcinfo->flinfo->fn_extra == 0)
-    {
-        // allocate memory where we are going to store converted info
-        fcinfo->flinfo->fn_extra = MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(q3c_poly_info_type));
-        first_call = 1;
-    }
-    else
-    {
-        first_call = 0;
-    }
-
-    qpit = (q3c_poly_info_type *)(fcinfo->flinfo->fn_extra);
-
-    if (first_call && iteration > 0)
-    {
-        *qpit = lqpit;
-    }
-
-    identical = convert_pgpoly2poly(poly_arr, qpit->ra, qpit->dec, &(qpit->n));
-    /* We fill the arrays and check if it matches what we had before */
-
-    if (!identical || !good_cache)
-    {
-        if (q3c_poly_query(&hprm, qpit->n, qpit->ra, qpit->dec, qpit->fulls, qpit->partials, &too_large))
-        {
-            elog(ERROR, "q3c_poly_query_it: too many ipix ranges. This is a bug in q3c, please report it");
-        }
-        if (too_large)
-        {
-            elog(ERROR, Q3C_POLY_TOO_LARGE_MSG);
-        }
-    }
-    if (first_call && iteration == 0)
-    {
-        good_cache = 0;
-        lqpit = *qpit;
-        good_cache = 1;
-    }
-
-    if (full_flag)
-    {
-        PG_RETURN_INT64(qpit->fulls[iteration]);
-    }
-    else
-    {
-        PG_RETURN_INT64(qpit->partials[iteration]);
-    }
+    convert_pgpoly2poly(PG_GETARG_POLYGON_P(0), &poly);
+    return poly_query_it(fcinfo, &poly);
 }
 
 PG_FUNCTION_INFO_V1(pgq3c_in_ellipse);
@@ -1229,82 +1134,45 @@ Datum pgq3c_in_ellipse(PG_FUNCTION_ARGS)
     PG_RETURN_BOOL(result);
 }
 
-/* The caching assumptions for this code are
-   For the following calls of the function, if the polygon is
-   exactly the same in the I will not reproject
- */
+static bool point_in_poly(FunctionCallInfo fcinfo, const q3c_poly *poly, q3c_coord_t ra, q3c_coord_t dec)
+{
+    extern struct q3c_prm hprm;
+    poly_point_cache *cache = fcinfo->flinfo->fn_extra;
+
+    if (cache == NULL)
+    {
+        cache = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(*cache));
+        cache->poly.n = 0;
+        fcinfo->flinfo->fn_extra = cache;
+    }
+    if (!same_poly(poly, &cache->poly))
+    {
+        prepare_poly_or_error(poly, &cache->prepared);
+        cache->poly = *poly;
+    }
+    return q3c_check_sphere_point_in_poly(&hprm, &cache->prepared, ra, dec) != Q3C_DISJUNCT;
+}
+
 PG_FUNCTION_INFO_V1(pgq3c_in_poly);
 Datum pgq3c_in_poly(PG_FUNCTION_ARGS)
 {
-    q3c_coord_t ra_cen = PG_GETARG_FLOAT8(0);       // ra_cen
-    q3c_coord_t dec_cen = PG_GETARG_FLOAT8(1);      // dec_cen
-    ArrayType *poly_arr = PG_GETARG_ARRAYTYPE_P(2); // ra_cen
-    extern struct q3c_prm hprm;
-    char too_large = 0;
-    bool result;
-    int identical;
-    q3c_in_poly_info_type *qpit;
+    q3c_coord_t ra = PG_GETARG_FLOAT8(0), dec = PG_GETARG_FLOAT8(1);
+    q3c_poly poly;
 
-    if ((!isfinite(ra_cen)) || (!isfinite(dec_cen)))
-    {
+    if (!isfinite(ra) || !isfinite(dec))
         PG_RETURN_NULL();
-    }
-    if (fcinfo->flinfo->fn_extra == 0)
-    {
-        // allocate memory where we are going to store converted info
-        fcinfo->flinfo->fn_extra = MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(q3c_in_poly_info_type));
-        ((q3c_in_poly_info_type *)(fcinfo->flinfo->fn_extra))->ready = 0;
-    }
-
-    qpit = (q3c_in_poly_info_type *)(fcinfo->flinfo->fn_extra);
-
-    identical = convert_pgarray2poly(poly_arr, qpit->ra, qpit->dec, &(qpit->n)) && qpit->ready;
-
-    result = q3c_check_sphere_point_in_poly(&hprm, qpit->n, qpit->ra, qpit->dec, ra_cen, dec_cen, &too_large, identical,
-                                            &(qpit->faces)) != Q3C_DISJUNCT;
-    if (too_large)
-    {
-        elog(ERROR, Q3C_POLY_TOO_LARGE_MSG);
-    }
-    qpit->ready = 1;
-
-    PG_RETURN_BOOL(result);
+    convert_pgarray2poly(PG_GETARG_ARRAYTYPE_P(2), &poly);
+    PG_RETURN_BOOL(point_in_poly(fcinfo, &poly, ra, dec));
 }
 
 PG_FUNCTION_INFO_V1(pgq3c_in_poly1);
 Datum pgq3c_in_poly1(PG_FUNCTION_ARGS)
 {
-    q3c_coord_t ra_cen = PG_GETARG_FLOAT8(0);  // ra_cen
-    q3c_coord_t dec_cen = PG_GETARG_FLOAT8(1); // dec_cen
-    POLYGON *poly = PG_GETARG_POLYGON_P(2);    // ra_cen
-    extern struct q3c_prm hprm;
-    char too_large = 0;
-    bool result;
-    int identical;
-    q3c_in_poly_info_type *qpit;
+    q3c_coord_t ra = PG_GETARG_FLOAT8(0), dec = PG_GETARG_FLOAT8(1);
+    q3c_poly poly;
 
-    if ((!isfinite(ra_cen)) || (!isfinite(dec_cen)))
-    {
+    if (!isfinite(ra) || !isfinite(dec))
         PG_RETURN_NULL();
-    }
-    if (fcinfo->flinfo->fn_extra == 0)
-    {
-        // allocate memory where we are going to store converted info
-        fcinfo->flinfo->fn_extra = MemoryContextAllocZero(fcinfo->flinfo->fn_mcxt, sizeof(q3c_in_poly_info_type));
-        ((q3c_in_poly_info_type *)(fcinfo->flinfo->fn_extra))->ready = 0;
-    }
-
-    qpit = (q3c_in_poly_info_type *)(fcinfo->flinfo->fn_extra);
-
-    identical = convert_pgpoly2poly(poly, qpit->ra, qpit->dec, &(qpit->n)) && qpit->ready;
-
-    result = q3c_check_sphere_point_in_poly(&hprm, qpit->n, qpit->ra, qpit->dec, ra_cen, dec_cen, &too_large, identical,
-                                            &(qpit->faces)) != Q3C_DISJUNCT;
-    qpit->ready = 1;
-    if (too_large)
-    {
-        elog(ERROR, Q3C_POLY_TOO_LARGE_MSG);
-    }
-
-    PG_RETURN_BOOL(result);
+    convert_pgpoly2poly(PG_GETARG_POLYGON_P(2), &poly);
+    PG_RETURN_BOOL(point_in_poly(fcinfo, &poly, ra, dec));
 }

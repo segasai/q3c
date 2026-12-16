@@ -51,7 +51,7 @@ typedef struct
     q3c_coord_t x0, y0, axx, ayy, axy, ax, ay, a;
 } q3c_conic;
 
-static inline void q3c_face_setup(char face_num, q3c_region region, void *region_data, q3c_coord_t *xmin,
+static inline void q3c_face_setup(char face_num, q3c_region region, const void *region_data, q3c_coord_t *xmin,
                                   q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *c,
                                   char *full_flag);
 
@@ -205,15 +205,15 @@ char q3c_get_facenum(q3c_coord_t ra, q3c_coord_t dec)
 /* get the main cube face number for a given region
  * Circles and ellipses have a centre. Polygons are clipped separately.
  */
-char q3c_get_region_facenum(q3c_region region, void *data)
+char q3c_get_region_facenum(q3c_region region, const void *data)
 {
     switch (region)
     {
     case Q3C_CIRCLE: {
-        return q3c_get_facenum(((q3c_circle_region *)data)->ra, ((q3c_circle_region *)data)->dec);
+        return q3c_get_facenum(((const q3c_circle_region *)data)->ra, ((const q3c_circle_region *)data)->dec);
     }
     case Q3C_ELLIPSE: {
-        return q3c_get_facenum(((q3c_ellipse_region *)data)->ra, ((q3c_ellipse_region *)data)->dec);
+        return q3c_get_facenum(((const q3c_ellipse_region *)data)->ra, ((const q3c_ellipse_region *)data)->dec);
     }
     default:
         return 1;
@@ -221,12 +221,12 @@ char q3c_get_region_facenum(q3c_region region, void *data)
 }
 
 /* Search radius (semi-major axis for ellipses), negative for an empty region and 0 for polygons. */
-static q3c_coord_t q3c_region_rad(q3c_region region, void *region_data)
+static q3c_coord_t q3c_region_rad(q3c_region region, const void *region_data)
 {
     switch (region)
     {
     case Q3C_CIRCLE:
-        return ((q3c_circle_region *)region_data)->rad;
+        return ((const q3c_circle_region *)region_data)->rad;
     case Q3C_ELLIPSE: {
         const q3c_ellipse_region *r = region_data;
         /* q3c_in_ellipse uses a strict inequality. Once e rounds to 1 even
@@ -1301,7 +1301,7 @@ static int q3c_output_stack(struct q3c_prm *hprm, struct q3c_square *out_stack, 
 
 /* Project a circle or ellipse onto a face. For an unbounded projection
  * the box extends beyond the face and full_flag is set. */
-static inline void q3c_face_setup(char face_num, q3c_region region, void *region_data, q3c_coord_t *xmin,
+static inline void q3c_face_setup(char face_num, q3c_region region, const void *region_data, q3c_coord_t *xmin,
                                   q3c_coord_t *xmax, q3c_coord_t *ymin, q3c_coord_t *ymax, q3c_conic *c,
                                   char *full_flag)
 {
@@ -1337,12 +1337,12 @@ static inline void q3c_face_setup(char face_num, q3c_region region, void *region
  * contributes at most 4 squares (or one whole-face range), so at most 6 faces
  * give <= 24 pairs, which always fits; its final return 1 is only a guard.
  */
-static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, void *region_data,
+static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, const void *region_data,
                                   q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials, int max_depth)
 {
     q3c_coord_t xmin, xmax, ymin, ymax, xc_cur, yc_cur, cur_size, points[8];
     q3c_conic conic;
-    q3c_poly qp;
+    const q3c_face_poly *qp = NULL;
     const q3c_ipix_t nside = hprm->nside;
     q3c_ipix_t n0;
     char face_num = 0, face_num0 = 0, multi_flag = 0, face_count, full_flag = 0;
@@ -1366,13 +1366,14 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, void 
     {
         if (region == Q3C_POLYGON)
         {
+            const q3c_prepared_poly *prepared = region_data;
             face_num = face_count;
-            q3c_face_poly(region_data, face_num, &qp);
-            if (qp.n == 0)
+            qp = &prepared->faces[(int)face_num];
+            if (qp->n == 0)
             {
                 continue;
             }
-            q3c_get_minmax_poly(&qp, &xmin, &xmax, &ymin, &ymax);
+            q3c_get_minmax_poly(qp, &xmin, &xmax, &ymin, &ymax);
         }
         else if (face_count > 0)
         {
@@ -1434,7 +1435,7 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, void 
                 yc_cur = (2 * cur_square->iy + 1) / (q3c_coord_t)cur_square->n0 - 1;
                 cur_square->status =
                     (region == Q3C_POLYGON)
-                        ? q3c_poly_cover_check(&qp, xc_cur, yc_cur, cur_size)
+                        ? q3c_poly_cover_check(qp, xc_cur, yc_cur, cur_size)
                         : q3c_conic_cover_check(xc_cur, yc_cur, cur_size, xmin, xmax, ymin, ymax, &conic);
             }
             q3c_stack_expand(work_stack, &work_nstack, out_stack, &out_nstack, i, res_depth);
@@ -1458,7 +1459,7 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, void 
  * output arrays; the latter should never happen and must be reported by the
  * caller as an internal error.
  */
-static int q3c_region_query(struct q3c_prm *hprm, q3c_region region, void *region_data,
+static int q3c_region_query(struct q3c_prm *hprm, q3c_region region, const void *region_data,
                             q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials)
 {
     const q3c_coord_t rad = q3c_region_rad(region, region_data);
@@ -1510,16 +1511,10 @@ int q3c_ellipse_query(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q
     return q3c_region_query(hprm, Q3C_ELLIPSE, &ellipse, out_ipix_arr_fulls, out_ipix_arr_partials);
 }
 
-/* Clip once, even if the range budget requires a coarser second pass. */
-int q3c_poly_query(struct q3c_prm *hprm, int n, const q3c_coord_t *ra, const q3c_coord_t *dec,
-                   q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials, char *too_large)
+/* If the full or partial ranges do not fit in the output arrays,
+ * q3c_region_query retries with larger cells using the same prepared faces. */
+int q3c_poly_query(struct q3c_prm *hprm, const q3c_prepared_poly *prepared,
+                   q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials)
 {
-    q3c_poly_faces pf;
-
-    *too_large = q3c_poly_to_faces(n, ra, dec, &pf);
-    if (*too_large)
-    {
-        return 0;
-    }
-    return q3c_region_query(hprm, Q3C_POLYGON, &pf, out_ipix_arr_fulls, out_ipix_arr_partials);
+    return q3c_region_query(hprm, Q3C_POLYGON, prepared, out_ipix_arr_fulls, out_ipix_arr_partials);
 }
