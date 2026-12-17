@@ -16,7 +16,7 @@ PG_CONFIG = pg_config
 SHLIB_LINK += $(filter -lm, $(LIBS))
 EXTRA_CLEAN = dump.c prepare prepare.o gen_data.o \
 			results/join.out results/cone.out results/ellipse.out \
-			results/version.out results/poly.out results/area.out \
+			results/version.out results/poly.out results/area.out results/box.out \
 			gen_data
 ifeq ($(Q3C_NOOPT),1)
 	OPT = -O0
@@ -88,6 +88,8 @@ test: gen_data
 	diff results/cone.out expected/cone.expected
 	cat sql/ellipse.sql | psql -X q3c_test > results/ellipse.out
 	diff results/ellipse.out expected/ellipse.expected
+	psql -X -At -v ON_ERROR_STOP=1 q3c_test < sql/box.sql > results/box.out
+	diff results/box.out expected/box.expected
 	cat sql/join.sql | psql -X q3c_test > results/join.out
 	diff results/join.out expected/join.expected
 	cat sql/join_ellipse.sql | psql -X q3c_test > results/join_ellipse.out
@@ -120,6 +122,7 @@ test: gen_data
 	psql -X q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "2.0.4"'
 	psql -X q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "2.0.5"'
 	psql -X q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "2.0.6"'
+	psql -X -v ON_ERROR_STOP=1 q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "2.0.7"'
 	dropdb q3c_test
 	createdb q3c_test
 	psql -X q3c_test -c "CREATE TABLE test (ra double precision, dec double precision)"

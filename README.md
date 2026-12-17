@@ -117,6 +117,10 @@ The functions installed by Q3C are:
   This is the main function for cone searches. This function should be used
   when the index on q3c_ang2ipix(ra,dec) is created.
 
+- q3c_box_query(ra, dec, ramin, decmin, ramax, decmax) -- searches a
+  rectangle bounded by lines of constant RA and Dec, using the same
+  q3c_ang2ipix(ra, dec) index. All four edges are included.
+
 - q3c_ellipse_query(ra, dec, center_ra, center_dec, maj_ax,
 						axis_ratio, PA ) -- returns
   true if ra, dec is within the ellipse from center_ra, center_dec.
@@ -165,6 +169,23 @@ table:
   my_db# SELECT * FROM mytable WHERE q3c_join(11, 12, ra, dec, 0.1);
 ```
 Note here ra,dec column names are 3rd and 4th argument respectively.
+
+- To search across RA = 0° from 359° to 1° and between Dec = -2° and +3°, use
+
+```sql
+SELECT * FROM mytable WHERE q3c_box_query(ra, dec, 359, -2, 1, 3);
+```
+
+  The two corners are given as (ramin, decmin) and (ramax, decmax) in degrees.
+  RA runs eastward from ramin to ramax, wrapping at 360°. A positive span of
+  360° or more selects all RA, so `q3c_box_query(ra, dec, 0, -2, 360, 3)`
+  selects a full declination strip. Equal RA bounds select a single meridian.
+  At a pole the RA comparison uses the stored RA. Dec bounds must lie in
+  [-90°, 90°]. Reversed Dec bounds match no rows.
+
+  Q3C uses a fixed number of index ranges. For long, thin boxes these ranges
+  can include many points outside the box. For a full declination strip,
+  a direct `dec BETWEEN decmin AND decmax` filter may be faster.
 
 - The ellipse search: search for objects within the ellipse from a given point:
 ```

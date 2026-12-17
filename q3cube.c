@@ -220,7 +220,7 @@ char q3c_get_region_facenum(q3c_region region, const void *data)
     }
 }
 
-/* Search radius (semi-major axis for ellipses), negative for an empty region and 0 for polygons. */
+/* Search radius (semi-major axis for ellipses), negative for an empty region and 0 for polygons and boxes. */
 static q3c_coord_t q3c_region_rad(q3c_region region, const void *region_data)
 {
     switch (region)
@@ -1327,8 +1327,121 @@ static inline void q3c_face_setup(char face_num, q3c_region region, const void *
     *ymax += Q3C_FACE_ROUNDOFF;
 }
 
+/* Index 0 denotes the lower bound and 1 the upper bound on each axis.
+ * q3c_box_query() prepares these quantities once for all six faces. */
+typedef struct
+{
+    q3c_coord_t normal[2][3]; /* Cartesian normals to the RA boundary planes */
+    q3c_coord_t sd[2], cd[2]; /* sine and cosine of the Dec bounds */
+    char wide, all_ra;
+} q3c_box_region;
+
+/* Classify a face square against an RA/Dec box. Write (X,Y) for any point
+ * in the square centred at (x,y), so |X-x| <= h and |Y-y| <= h.
+ * The ray through (X,Y) has components (1,X,Y) in the face frame
+ * (COORDINATES.md, section 2). Both tests below depend only on signs
+ * that are unchanged by scaling the ray, so we can skip normalization.
+ *
+ * Q3C_DISJUNCT drops every point in the square. Q3C_COVER accepts them
+ * all without checking their coordinates. We therefore require a margin
+ * eps for either conclusion. Q3C_PARTIAL means we need subdivision or
+ * the exact inclusive q3c_in_box() test. Even in exact arithmetic a
+ * square may overlap each allowed half-plane separately but miss their
+ * intersection, so Q3C_PARTIAL need not imply a point inside the box. */
+static char q3c_box_cover_check(const q3c_box_region *box, char face, q3c_coord_t meridian[2][3],
+                                q3c_coord_t x, q3c_coord_t y, q3c_coord_t size)
+{
+    const q3c_coord_t h = size / 2, eps = 4 * Q3C_FACE_ROUNDOFF;
+    const q3c_coord_t ax = q3c_fabs(x), ay = q3c_fabs(y);
+    /* Extrema of |X|. If the square straddles X = 0, the minimum lies
+     * on the axis and testing just the four corners would miss it. */
+    const q3c_coord_t xlo = ax > h ? ax - h : 0, xhi = ax + h;
+    q3c_coord_t rlo, rhi, zlo, zhi;
+    char full = 1;
+    int i;
+
+    if (!box->all_ra)
+    {
+        /* Each meridian plane selects the side where its dot product
+         * with the ray is positive. In the face frame this is
+         *
+         *   D(X,Y) = m[0] + m[1]*X + m[2]*Y.
+         *
+         * Its centre value is d. Each coordinate varies independently
+         * by +/-h, so the extrema are d +/- h*(|m[1]| + |m[2]|).
+         * Count a side only if the WHOLE square lies on it. At a pole
+         * both dot products vanish and the catalogue RA decides. */
+        int inside = 0, outside = 0;
+        for (i = 0; i < 2; i++)
+        {
+            const q3c_coord_t *m = meridian[i];
+            const q3c_coord_t d = m[0] + m[1] * x + m[2] * y;
+            const q3c_coord_t span = h * (q3c_fabs(m[1]) + q3c_fabs(m[2])) + eps;
+            inside += d > span;
+            outside += d < -span;
+        }
+        /* Each allowed side spans 180 degrees in RA. For a short arc
+         * take their intersection (either side can rule the square out,
+         * both must contain it to rule it in). For a long arc take their
+         * union, which reverses those counts. E.g. 350 to 10 degrees
+         * uses intersection, 10 to 350 uses union. */
+        if (outside >= (box->wide ? 2 : 1))
+            return Q3C_DISJUNCT;
+        full = inside >= (box->wide ? 1 : 2);
+    }
+
+    /* For Dec we need the distance r to the polar axis and height z.
+     * On the polar faces the Cartesian ray is (-Y,X,1) or (Y,X,-1).
+     * Its nearest and farthest distances to the axis occur at the
+     * simultaneous minima and maxima of |X| and |Y|, with z fixed.
+     * On equatorial faces the ray is (1,X,Y) up to rotation about z,
+     * so r = sqrt(1+X^2) and z = Y vary independently. In both cases
+     * we can combine either extreme of r with either extreme of z. */
+    if (face == 0 || face == 5)
+    {
+        const q3c_coord_t ylo = ay > h ? ay - h : 0, yhi = ay + h;
+        rlo = q3c_sqrt(xlo * xlo + ylo * ylo);
+        rhi = q3c_sqrt(xhi * xhi + yhi * yhi);
+        zlo = zhi = face == 0 ? 1 : -1;
+    }
+    else
+    {
+        rlo = q3c_sqrt(1 + xlo * xlo);
+        rhi = q3c_sqrt(1 + xhi * xhi);
+        zlo = y - h;
+        zhi = y + h;
+    }
+    /* For a ray of length L at declination dec, (r,z) = L*(cos dec,sin dec).
+     * For each Dec bound b compute the range [lo,hi] of
+     *
+     *   F = z*cos(b) - r*sin(b) = L*sin(dec - b).
+     *
+     * F has the sign of dec - b except at opposite poles, where F = 0
+     * and we leave the decision to the exact test. cos(b) >= 0, so the
+     * minimum always uses zlo. The coefficient of r is -sin(b), so the
+     * minimum uses rhi for positive b and rlo for negative b.
+     *
+     *                   required     reject square     whole square inside
+     *   i = 0 (decmin)   F >= 0        hi < -eps           lo >  eps
+     *   i = 1 (decmax)   F <= 0        lo >  eps           hi < -eps
+     *
+     * The second if clears full when the last column fails. We still
+     * test the other bound because it may reject the entire square. */
+    for (i = 0; i < 2; i++)
+    {
+        const q3c_coord_t s = box->sd[i], c = box->cd[i];
+        const q3c_coord_t lo = zlo * c - (s > 0 ? rhi : rlo) * s;
+        const q3c_coord_t hi = zhi * c - (s > 0 ? rlo : rhi) * s;
+        if (i == 0 ? hi < -eps : lo > eps)
+            return Q3C_DISJUNCT;
+        if (i == 0 ? lo <= eps : hi >= -eps)
+            full = 0;
+    }
+    return full ? Q3C_COVER : Q3C_PARTIAL;
+}
+
 /* Quadtree decomposition of the region into fully and partially covered ipix
- * ranges using at most max_depth refinement passes.
+ * ranges using at most max_depth passes from the starting level.
  * Returns 0 on success and 1 when the produced ranges could not fit in the
  * output arrays.
  * A region spanning several cube faces can produce more ranges than the output
@@ -1343,6 +1456,7 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, const
     q3c_coord_t xmin, xmax, ymin, ymax, xc_cur, yc_cur, cur_size, points[8];
     q3c_conic conic;
     const q3c_face_poly *qp = NULL;
+    q3c_coord_t meridian[2][3] = {{0}};
     const q3c_ipix_t nside = hprm->nside;
     q3c_ipix_t n0;
     char face_num = 0, face_num0 = 0, multi_flag = 0, face_count, full_flag = 0;
@@ -1350,9 +1464,9 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, const
     int work_nstack, out_nstack, i, j, res_depth;
     struct q3c_square work_stack[Q3C_STACK_SIZE], out_stack[Q3C_STACK_SIZE], *cur_square;
 
-    if (region == Q3C_POLYGON)
+    if (region == Q3C_POLYGON || region == Q3C_BOX)
     {
-        /* Visit all six faces, skipping empty pieces below. */
+        /* Boxes and polygons can span all six faces. */
         multi_flag = 5;
     }
     else
@@ -1374,6 +1488,15 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, const
                 continue;
             }
             q3c_get_minmax_poly(qp, &xmin, &xmax, &ymin, &ymax);
+        }
+        else if (region == Q3C_BOX)
+        {
+            const q3c_box_region *box = region_data;
+            face_num = face_count;
+            xmin = ymin = -1;
+            xmax = ymax = 1;
+            q3c_to_face_frame(face_num, box->normal[0], meridian[0]);
+            q3c_to_face_frame(face_num, box->normal[1], meridian[1]);
         }
         else if (face_count > 0)
         {
@@ -1423,8 +1546,9 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, const
         out_nstack = 0;
         res_depth = q3c_res_depth(nside, n0, max_depth);
 
-        for (i = 1; i <= res_depth; i++)
+        for (i = 1; i <= res_depth && work_nstack > 0; i++)
         {
+            int touched = 0;
             /* This loop perform the testing of all squares in work_stack */
             for (j = 0; j < work_nstack; j++)
             {
@@ -1433,11 +1557,25 @@ static int q3c_region_query_depth(struct q3c_prm *hprm, q3c_region region, const
                 /* xc_cur and yc_cur -- center of the square in the face coordinates */
                 xc_cur = (2 * cur_square->ix + 1) / (q3c_coord_t)cur_square->n0 - 1;
                 yc_cur = (2 * cur_square->iy + 1) / (q3c_coord_t)cur_square->n0 - 1;
-                cur_square->status =
-                    (region == Q3C_POLYGON)
-                        ? q3c_poly_cover_check(qp, xc_cur, yc_cur, cur_size)
-                        : q3c_conic_cover_check(xc_cur, yc_cur, cur_size, xmin, xmax, ymin, ymax, &conic);
+                if (region == Q3C_BOX)
+                {
+                    cur_square->status = q3c_box_cover_check(region_data, face_num, meridian, xc_cur, yc_cur, cur_size);
+                    touched += cur_square->status != Q3C_DISJUNCT;
+                }
+                else if (region == Q3C_POLYGON)
+                    cur_square->status = q3c_poly_cover_check(qp, xc_cur, yc_cur, cur_size);
+                else
+                    cur_square->status = q3c_conic_cover_check(xc_cur, yc_cur, cur_size, xmin, xmax, ymin, ymax, &conic);
             }
+            /* Other shapes start with at most 2x2 cells chosen from their
+             * projected bounds. A box starts at the face root, which can
+             * be many levels coarser than a small box. While at most four
+             * cells survive and no earlier level emitted a full cell,
+             * count the current pass as the first refinement pass. The
+             * i-1 earlier passes are then free. q3c_res_depth() still
+             * caps the remaining splits at the finest pixel level. */
+            if (region == Q3C_BOX && touched <= 4 && !out_nstack)
+                res_depth = i - 1 + q3c_res_depth(nside, work_stack[0].n0, max_depth);
             q3c_stack_expand(work_stack, &work_nstack, out_stack, &out_nstack, i, res_depth);
         }
 
@@ -1502,6 +1640,66 @@ int q3c_radial_query(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q3
 {
     q3c_circle_region circle = {ra0, dec0, rad};
     return q3c_region_query(hprm, Q3C_CIRCLE, &circle, out_ipix_arr_fulls, out_ipix_arr_partials);
+}
+
+static q3c_coord_t q3c_box_ra(q3c_coord_t ra)
+{
+    ra = UNWRAP_RA(ra);
+    return ra == 360 ? 0 : ra;
+}
+
+/* Keep a full turn distinct from a zero-width meridian. */
+static void q3c_box_ra_bounds(q3c_coord_t *ramin, q3c_coord_t *ramax)
+{
+    if (*ramax - *ramin >= 360)
+    {
+        *ramin = 0;
+        *ramax = 360;
+    }
+    else
+    {
+        *ramin = q3c_box_ra(*ramin);
+        *ramax = q3c_box_ra(*ramax);
+    }
+}
+
+char q3c_in_box(q3c_coord_t ra, q3c_coord_t dec, q3c_coord_t ramin, q3c_coord_t decmin,
+                q3c_coord_t ramax, q3c_coord_t decmax)
+{
+    if (dec < decmin || dec > decmax)
+        return 0;
+    ra = q3c_box_ra(ra);
+    q3c_box_ra_bounds(&ramin, &ramax);
+    return ramin <= ramax ? (ra >= ramin && ra <= ramax) : (ra >= ramin || ra <= ramax);
+}
+
+int q3c_box_query(struct q3c_prm *hprm, q3c_coord_t ramin, q3c_coord_t decmin, q3c_coord_t ramax, q3c_coord_t decmax,
+                  q3c_ipix_t *fulls, q3c_ipix_t *partials)
+{
+    q3c_box_region box;
+
+    q3c_box_ra_bounds(&ramin, &ramax);
+    box.wide = ramax - ramin + (ramax < ramin ? 360 : 0) > 180;
+    box.all_ra = ramax == 360;
+    /* A ray at RA a has equatorial components (r*cos(a), r*sin(a)).
+     * Choose the signs of the meridian normals so their dot products are
+     *
+     *   (-sin(ramin),  cos(ramin), 0) . ray = r*sin(a - ramin)
+     *   ( sin(ramax), -cos(ramax), 0) . ray = r*sin(ramax - a).
+     *
+     * The first is positive east of the start, the second west of the
+     * end, each for half a turn. The signs work across RA = 0 as well.
+     * For equal endpoints the normals oppose each other. Both the
+     * requested meridian and its antipode give zero, so q3c_in_box()
+     * distinguishes them in the partial cells. */
+    q3c_sincos(ramin * Q3C_DEGRA, box.normal[0][0], box.normal[0][1]);
+    q3c_sincos(ramax * Q3C_DEGRA, box.normal[1][0], box.normal[1][1]);
+    box.normal[0][0] *= -1;
+    box.normal[1][1] *= -1;
+    box.normal[0][2] = box.normal[1][2] = 0;
+    q3c_sincos(decmin * Q3C_DEGRA, box.sd[0], box.cd[0]);
+    q3c_sincos(decmax * Q3C_DEGRA, box.sd[1], box.cd[1]);
+    return q3c_region_query(hprm, Q3C_BOX, &box, fulls, partials);
 }
 
 int q3c_ellipse_query(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t majax, q3c_coord_t ell,

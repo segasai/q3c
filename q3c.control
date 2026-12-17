@@ -1,4 +1,4 @@
 comment = 'q3c sky indexing plugin'
-default_version = '2.0.6'
+default_version = '2.0.7'
 module_pathname = '$libdir/q3c'
 relocatable = true
