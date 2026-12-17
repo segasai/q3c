@@ -65,6 +65,8 @@ Datum pgq3c_nearby_pm_it(PG_FUNCTION_ARGS);
 Datum pgq3c_ellipse_nearby_it(PG_FUNCTION_ARGS);
 Datum pgq3c_radial_array(PG_FUNCTION_ARGS);
 Datum pgq3c_radial_query_it(PG_FUNCTION_ARGS);
+Datum pgq3c_box_query_it(PG_FUNCTION_ARGS);
+Datum pgq3c_in_box(PG_FUNCTION_ARGS);
 Datum pgq3c_ellipse_query_it(PG_FUNCTION_ARGS);
 Datum pgq3c_poly_query_it(PG_FUNCTION_ARGS);
 Datum pgq3c_poly_query1_it(PG_FUNCTION_ARGS);
@@ -836,6 +838,52 @@ Datum pgq3c_radial_query_it(PG_FUNCTION_ARGS)
     {
         PG_RETURN_INT64(partials[iteration]);
     }
+}
+
+PG_FUNCTION_INFO_V1(pgq3c_in_box);
+Datum pgq3c_in_box(PG_FUNCTION_ARGS)
+{
+    q3c_coord_t ra = PG_GETARG_FLOAT8(0), dec = PG_GETARG_FLOAT8(1);
+    q3c_coord_t ramin = PG_GETARG_FLOAT8(2), decmin = PG_GETARG_FLOAT8(3);
+    q3c_coord_t ramax = PG_GETARG_FLOAT8(4), decmax = PG_GETARG_FLOAT8(5);
+
+    if (!isfinite(ra) || !isfinite(dec))
+        PG_RETURN_NULL();
+    if (!isfinite(ramin) || !isfinite(ramax) || !isfinite(decmin) || !isfinite(decmax))
+        PG_RETURN_BOOL(false);
+    PG_RETURN_BOOL(q3c_in_box(ra, dec, ramin, decmin, ramax, decmax));
+}
+
+PG_FUNCTION_INFO_V1(pgq3c_box_query_it);
+Datum pgq3c_box_query_it(PG_FUNCTION_ARGS)
+{
+    extern struct q3c_prm hprm;
+    q3c_coord_t ramin = PG_GETARG_FLOAT8(0), decmin = PG_GETARG_FLOAT8(1);
+    q3c_coord_t ramax = PG_GETARG_FLOAT8(2), decmax = PG_GETARG_FLOAT8(3);
+    int iteration = PG_GETARG_INT32(4), full_flag = PG_GETARG_INT32(5);
+    static q3c_coord_t last_ramin, last_decmin, last_ramax, last_decmax;
+    static q3c_ipix_t fulls[2 * Q3C_NFULLS], partials[2 * Q3C_NPARTIALS];
+    static bool ready;
+
+    q3c_check_full_flag("q3c_box_query_it", full_flag);
+    q3c_check_iteration("q3c_box_query_it", iteration, full_flag ? 2 * Q3C_NFULLS : 2 * Q3C_NPARTIALS);
+    if (!isfinite(ramin) || !isfinite(decmin) || !isfinite(ramax) || !isfinite(decmax) || decmin > decmax)
+        Q3C_RETURN_EMPTY_RANGE(iteration);
+    if (q3c_fabs(decmin) > 90 || q3c_fabs(decmax) > 90)
+        elog(ERROR, "The absolute value of declination > 90!");
+
+    if (!ready || ramin != last_ramin || decmin != last_decmin || ramax != last_ramax || decmax != last_decmax)
+    {
+        ready = false;
+        if (q3c_box_query(&hprm, ramin, decmin, ramax, decmax, fulls, partials))
+            elog(ERROR, "q3c_box_query_it: too many ipix ranges. This is a bug in q3c, please report it");
+        last_ramin = ramin;
+        last_decmin = decmin;
+        last_ramax = ramax;
+        last_decmax = decmax;
+        ready = true;
+    }
+    PG_RETURN_INT64(full_flag ? fulls[iteration] : partials[iteration]);
 }
 
 PG_FUNCTION_INFO_V1(pgq3c_ellipse_query_it);

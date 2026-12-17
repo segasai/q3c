@@ -283,7 +283,8 @@ typedef enum
 {
     Q3C_CIRCLE,
     Q3C_POLYGON,
-    Q3C_ELLIPSE
+    Q3C_ELLIPSE,
+    Q3C_BOX
 } q3c_region;
 
 void init_q3c(struct q3c_prm_write *, q3c_ipix_t);
@@ -309,6 +310,9 @@ char q3c_xy2facenum(q3c_coord_t x, q3c_coord_t y, char face_num0);
 
 char q3c_get_facenum(q3c_coord_t, q3c_coord_t);
 
+char q3c_in_box(q3c_coord_t ra, q3c_coord_t dec, q3c_coord_t ramin, q3c_coord_t decmin,
+                q3c_coord_t ramax, q3c_coord_t decmax);
+
 char q3c_in_ellipse(q3c_coord_t alpha, q3c_coord_t delta0, q3c_coord_t alpha1, q3c_coord_t delta01, q3c_coord_t d0,
                     q3c_coord_t e, q3c_coord_t PA0);
 
@@ -322,6 +326,8 @@ q3c_coord_t q3c_sindist(q3c_coord_t, q3c_coord_t, q3c_coord_t, q3c_coord_t);
  */
 int q3c_radial_query(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t rad,
                      q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials);
+int q3c_box_query(struct q3c_prm *hprm, q3c_coord_t ramin, q3c_coord_t decmin, q3c_coord_t ramax, q3c_coord_t decmax,
+                  q3c_ipix_t *fulls, q3c_ipix_t *partials);
 int q3c_ellipse_query(struct q3c_prm *hprm, q3c_coord_t ra0, q3c_coord_t dec0, q3c_coord_t majax, q3c_coord_t ell,
                       q3c_coord_t PA, q3c_ipix_t *out_ipix_arr_fulls, q3c_ipix_t *out_ipix_arr_partials);
 
