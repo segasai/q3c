@@ -9,7 +9,7 @@ EXTVERSION := $(shell grep default_version $(EXTENSION).control | \
 # the extension
 DOCS = q3c.md
 
-OBJS = dump.o q3c.o q3c_poly.o q3cube.o
+OBJS = dump.o q3c.o q3c_poly.o q3cube.o q3c_planner.o
 MODULE_big = q3c
 DATA = $(wildcard scripts/*sql)
 PG_CONFIG = pg_config
@@ -120,6 +120,7 @@ test: gen_data
 	psql -X q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "2.0.4"'
 	psql -X q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "2.0.5"'
 	psql -X q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "2.0.6"'
+	psql -X q3c_test -c 'ALTER EXTENSION q3c UPDATE TO "3.0.0"'
 	dropdb q3c_test
 	createdb q3c_test
 	psql -X q3c_test -c "CREATE TABLE test (ra double precision, dec double precision)"

@@ -47,6 +47,7 @@ PG_MODULE_MAGIC;
 /* End of Postgres stuff */
 
 #include "common.h"
+#include "q3c_pg.h"
 
 extern Node *estimate_expression_value(PlannerInfo *root, Node *node);
 
@@ -950,7 +951,7 @@ static q3c_coord_t read_from_array(char **p, uint8 **bitmap, int *bitmask, bool 
 }
 
 /* Both SQL input types produce the same ordered list of RA/Dec pairs. */
-static void convert_pgarray2poly(ArrayType *poly_arr, q3c_poly *poly)
+void convert_pgarray2poly(ArrayType *poly_arr, q3c_poly *poly)
 {
     int poly_nitems = ArrayGetNItems(ARR_NDIM(poly_arr), ARR_DIMS(poly_arr));
     Oid element_type = FLOAT8OID;
@@ -1000,7 +1001,7 @@ static void convert_pgarray2poly(ArrayType *poly_arr, q3c_poly *poly)
     }
 }
 
-static void convert_pgpoly2poly(POLYGON *input, q3c_poly *poly)
+void convert_pgpoly2poly(POLYGON *input, q3c_poly *poly)
 {
     int i;
 
@@ -1055,7 +1056,7 @@ typedef struct
     q3c_prepared_poly prepared;
 } poly_point_cache;
 
-static void prepare_poly_or_error(const q3c_poly *poly, q3c_prepared_poly *prepared)
+void prepare_poly_or_error(const q3c_poly *poly, q3c_prepared_poly *prepared)
 {
     if (q3c_prepare_poly(poly, prepared))
         elog(ERROR, "The polygon is too large. Polygons must lie within an open hemisphere");
