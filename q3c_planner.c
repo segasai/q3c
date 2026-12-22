@@ -1692,6 +1692,7 @@ static Node *q3c_create_scan_state(CustomScan *cs)
     st->css.methods = &q3c_exec_methods;
     st->indexoid = (Oid)intVal(lfirst(lc));
     lc = lnext(cs->custom_private, lc);
+#if PG_VERSION_NUM >= 160000
     {
         /* scan tuples come straight from the table AM; the relation is
          * already locked by the time the executor starts */
@@ -1699,6 +1700,7 @@ static Node *q3c_create_scan_state(CustomScan *cs)
         st->css.slotOps = table_slot_callbacks(heap);
         table_close(heap, NoLock);
     }
+#endif
     lc = lnext(cs->custom_private, lc);
     st->nregions = intVal(lfirst(lc));
     st->kinds = palloc(sizeof(int) * st->nregions);
@@ -1725,6 +1727,19 @@ static void q3c_begin(CustomScanState *node, EState *estate, int eflags)
     ListCell *lc;
     int i = 0;
 
+#if PG_VERSION_NUM < 160000
+    {
+        /* Before PG16 CustomScanState has no slotOps: the core has made a
+         * virtual scan slot, which index_getnext_slot cannot fill. Replace it
+         * with a slot of the table AM's type and rebuild what ExecInitCustomScan
+         * compiled for the virtual slot (projection and qual, whose tuple
+         * deforming steps depend on the scan slot type). */
+        Relation heap = node->ss.ss_currentRelation;
+        ExecInitScanTupleSlot(estate, &node->ss, RelationGetDescr(heap), table_slot_callbacks(heap));
+        ExecAssignScanProjectionInfoWithVarno(&node->ss, cs->scan.scanrelid);
+        node->ss.ps.qual = ExecInitQual(cs->scan.plan.qual, (PlanState *)node);
+    }
+#endif
     st->indexrel = index_open(st->indexoid, lockmode);
     st->args = palloc(sizeof(ExprState *) * Max(st->nargs, 1));
     foreach (lc, cs->custom_exprs)
