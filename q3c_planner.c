@@ -1794,7 +1794,10 @@ static TupleTableSlot *q3c_next(ScanState *ss)
             st->keys[0].sk_argument = Int64GetDatum(st->rs.r[st->cur].lo);
             st->keys[1].sk_argument = Int64GetDatum(st->rs.r[st->cur].hi);
             if (st->iscan == NULL)
-#if PG_VERSION_NUM >= 180000
+#if PG_VERSION_NUM >= 190000
+                st->iscan = index_beginscan(ss->ss_currentRelation, st->indexrel, ss->ps.state->es_snapshot, NULL,
+                                            2, 0, ScanRelIsReadOnly(ss) ? SO_HINT_REL_READ_ONLY : SO_NONE);
+#elif PG_VERSION_NUM >= 180000
                 st->iscan = index_beginscan(ss->ss_currentRelation, st->indexrel, ss->ps.state->es_snapshot, NULL,
                                             2, 0);
 #else
